@@ -1,0 +1,290 @@
+diff --git a/Makefile b/Makefile
+index 8786fef..866d124 100644
+--- a/Makefile
++++ b/Makefile
+@@ -6,24 +6,23 @@ INC_DIR = inc
+ 
+ DIRS = $(OBJ_DIR) $(BIN_DIR)
+ 
+-CC = g++
+-
+-LIKWID_DIR=/opt/likwid/
+-LIKWID_INC=$(LIKWID_DIR)/include
+-LIKWID_LIB=$(LIKWID_DIR)/lib
++CC = icpc
+ 
+ EXE = $(wildcard $(EXE_DIR)/*.cpp)
+ BIN = $(EXE:$(EXE_DIR)/%.cpp=$(BIN_DIR)/%.exe)
+ SRC = $(wildcard $(SRC_DIR)/*.cpp)
+ OBJ = $(SRC:$(SRC_DIR)/%.cpp=$(OBJ_DIR)/%.o)
+ 
+-CPPFLAGS += -I/usr/local/include   
+-CFLAGS = -Wall -Wno-write-strings -g -std=c++14 -O3 $(EXTRA) -march=native  -fopenmp -funroll-loops -fstrict-aliasing -fPIC -I/$(LIKWID_INC)
++#CPPFLAGS += -I/usr/local/include
++# g++
++#CFLAGS = -Wall -Wno-write-strings -g -std=c++14 -O3 $(EXTRA) -march=native  -fopenmp -funroll-loops -fstrict-aliasing -fPIC -I$(LIKWID_INCDIR)
++# icpc
++CFLAGS = -Wall -Wno-write-strings -g -std=c++14 -O3 $(EXTRA) -xHost -qopenmp -funroll-loops -fstrict-aliasing -fPIC -I$(LIKWID_INCDIR)
+ #CFLAGS += -Wall -Wno-write-strings -g -std=c++11 -O0 -fopenmp $(EXTRA) 
+-LDFLAGS += -L/usr/local/lib -L/$(LIKWID_LIB) -lpthread 
++LDFLAGS += -L/usr/local/lib -L$(LIKWID_LIBDIR) -lpthread
+ LDLIBS += -llikwid
+ #CFLAGS += -D OMP
+-CPPFLAGS += -D LIKWID_PERFMON
++CPPFLAGS += -DLIKWID_PERFMON
+ 
+ .PHONY: all clean
+ 
+diff --git a/exe/STeF.cpp b/exe/STeF.cpp
+index 4dbc367..919dabd 100644
+--- a/exe/STeF.cpp
++++ b/exe/STeF.cpp
+@@ -131,6 +131,11 @@ int main(int argc, char** argv)
+ 	int num_th = 1;
+ 	#ifdef OMP
+ 	num_th = omp_get_max_threads();
++    LIKWID_MARKER_INIT;
++    #pragma omp parallel
++    {
++        LIKWID_MARKER_REGISTER("Compute");
++    }
+ 	#endif
+ 
+ 	print_csf(t,argv[1]);
+@@ -139,14 +144,16 @@ int main(int argc, char** argv)
+ 	nmode = t->nmode;
+ 
+ 	mats = (matrix **) malloc(nmode*sizeof(matrix*));
+-	for(i=0 ; i<nmode ; i++)
++    double *time_modes = (double *) malloc(nmode*sizeof(double));
++	for(int i=0 ; i<nmode ; i++)
+ 	{
++        time_modes[i] = 0.0;
+ 		if(i == 0)
+ 			mats[i] = create_matrix(t->mlen[i],r,1);
+ 		else
+ 			mats[i] = create_matrix(t->mlen[i],r,1);
+ 	}
+-	for(i=0 ; i<nmode ; i++)
++	for(int i=0 ; i<nmode ; i++)
+ 	{
+ 		random_matrix(*mats[i],i);
+ 		if(VERBOSE  == VERBOSE_DEBUG)
+@@ -156,6 +163,7 @@ int main(int argc, char** argv)
+ 	//mttkrp_fused_init(t,r,true);
+ 
+ 	double total=0;
++    int niters;
+ 	b_thread_start(t);
+ 	mttkrp_fused_init_ms(t,r,true,NULL);
+ 	
+@@ -190,6 +198,9 @@ int main(int argc, char** argv)
+ 
+         save_str[nmode-2] = '\0';
+         total = 0;
++        niters = 100;
++        printf("Num iterations: %d\n",niters);
++        for (int it=1; it<=niters; it++) {
+         for(int mode = 0 ; mode<nmode ; mode++)
+         {
+             // clock_t cstart, cend;
+@@ -201,7 +212,9 @@ int main(int argc, char** argv)
+             auto end = std::chrono::high_resolution_clock::now();
+             std::chrono::duration<double> diff = end-start;
+             total += diff.count();
+-            printf("Intermediate results save array is %s, %s for mode %d %lf \n",save_str,(is_atomic ? "atomic    " : "privatized"),t->modeid[mode],diff.count());
++            time_modes[mode] += diff.count();
++            //printf("It %3d: Intermediate results save array is %s, %s for mode %d %lf \n",it,save_str,(is_atomic ? "atomic    " : "privatized"),t->modeid[mode],diff.count());
++
+             // double cdiff = ((double) (cend - cstart)) / CLOCKS_PER_SEC;
+             // printf("Clock time for mode %d is %lf \n",t->modeid[mode],cdiff);
+             if(debug)
+@@ -214,7 +227,7 @@ int main(int argc, char** argv)
+                 //total += diff.count();
+                 //printf("COO sequential time for mode %d %lf \n",t->modeid[mode],diff.count());
+             }
+-            for(i=0 ; i<nmode ; i++)
++            for(int i=0 ; i<nmode ; i++)
+             {
+                 
+                 if(VERBOSE  == VERBOSE_DEBUG)
+@@ -227,15 +240,27 @@ int main(int argc, char** argv)
+             }
+             random_matrix(*mats[mode],mode);
+         }
++        if ((it==1 || it>0 ) && (it<100 && it%10==0) || (it%100==0)) {
++            printf("Iteration %3d\n", it);
++            fflush(stdout);
++        }
++        }
+         printf("Total Intermediate Save %s combined time template MTTKRP time %lf\n",save_str,total);
++        printf("MTTKRP time per iteration: %lf\n",total/niters);
+ 		// 0 intval caches
+-		
++		for (int i=0; i<nmode; i++) {
++            printf("Time Mode %d: %lf\n", i, time_modes[i]);
++        }
++        free(time_modes);
+ 		for(int i=1;i<nmode-1;i++)
+ 		{
+ 			if(t->intval != NULL && intv[i-1])
+ 				memset(t->intval[i],0,sizeof(TYPE)*(t->fiber_count[i] + t->num_th)*r);
+ 		}
+     }
++    #ifdef OMP
++    LIKWID_MARKER_CLOSE;
++    #endif
+ 
+ 	//free(t->intval[1]);
+ 	free_csf(t);
+diff --git a/exe/SpTLbcombined.cpp b/exe/SpTLbcombined.cpp
+index 059eadb..138fac9 100644
+--- a/exe/SpTLbcombined.cpp
++++ b/exe/SpTLbcombined.cpp
+@@ -117,7 +117,7 @@ int main(int argc, char** argv)
+                 //total += diff.count();
+                 //printf("COO sequential time for mode %d %lf \n",t->modeid[mode],diff.count());
+             }
+-            for(i=0 ; i<nmode ; i++)
++            for(int i=0 ; i<nmode ; i++)
+             {
+                 
+                 if(VERBOSE  == VERBOSE_DEBUG)
+diff --git a/exe/SpTLcombined.cpp b/exe/SpTLcombined.cpp
+index 33ae4bd..2cf7cca 100644
+--- a/exe/SpTLcombined.cpp
++++ b/exe/SpTLcombined.cpp
+@@ -113,7 +113,7 @@ int main(int argc, char** argv)
+                 //printf("COO sequential time for mode %d %lf \n",t->modeid[mode],diff.count());
+             }
+ 
+-            for(i=0 ; i<nmode ; i++)
++            for(int i=0 ; i<nmode ; i++)
+             {
+                 
+                 if(VERBOSE  == VERBOSE_DEBUG)
+diff --git a/inc/mttkrp_combined.h b/inc/mttkrp_combined.h
+index ec80053..cc75fda 100644
+--- a/inc/mttkrp_combined.h
++++ b/inc/mttkrp_combined.h
+@@ -1146,7 +1146,7 @@ int mttkrp_combined_lb_4(csf* t, int r, matrix** mats, int profile )
+ 	#pragma omp parallel
+ 	#endif
+ 	{
+-		if(profile == mode)
++		//if(profile == mode)
+ 		{
+ 			LIKWID_MARKER_START("Compute");
+ 		}
+@@ -1382,7 +1382,7 @@ int mttkrp_combined_lb_4(csf* t, int r, matrix** mats, int profile )
+ 		
+ 		
+ 		if(VERBOSE >= VERBOSE_DEBUG) printf("Hardwired time for mode %d thread %d %lf \n",t->modeid[mode],th,time_diff.count());		
+-		if(profile == mode)
++		//if(profile == mode)
+ 		{
+ 			LIKWID_MARKER_STOP("Compute");
+ 		}
+@@ -1401,7 +1401,7 @@ int mttkrp_combined_lb_4(csf* t, int r, matrix** mats, int profile )
+ 		reduce_socket(t,r,mats[mode]);
+ 	}
+ 
+-	LIKWID_MARKER_CLOSE;
++	//LIKWID_MARKER_CLOSE;
+ 	rem(partial_results_all);	
+ 	t->private_mats[0] = temp;
+ 	return 0;
+@@ -1799,4 +1799,4 @@ int mttkrp_combined_lb_5(csf* t, int r, matrix** mats, int profile )
+ }
+ 
+ 
+-#endif
+\ No newline at end of file
++#endif
+diff --git a/src/mttkrp.cpp b/src/mttkrp.cpp
+index 9617a9d..c37fa68 100644
+--- a/src/mttkrp.cpp
++++ b/src/mttkrp.cpp
+@@ -978,6 +978,7 @@ int mttkrp_fused_init_ms(csf* t,int r,bool cap,bool* memo)
+ 	}
+ 	total_space += max_len*r*num_th*sizeof(TYPE);
+ 	//printf("%llu\n",max_len);
++	printf("Additional space requirement for the intermediate tensors in bytes is %llu\n",total_space);
+ 
+ 	// Print total space requirement
+ 	if(total_space >= 1073741824)
+@@ -1131,6 +1132,7 @@ int mttkrp_fused_init(csf* t,int r,bool cap)
+ 	}
+ 	total_space += max_len*r*num_th*sizeof(TYPE);
+ 
++	printf("Additional space requirement for the intermediate tensors in bytes is %llu\n",total_space);
+ 	// Print total space requirement
+ 	if(total_space >= 1073741824)
+ 	{
+diff --git a/src/reader.cpp b/src/reader.cpp
+index c823d45..571182b 100644
+--- a/src/reader.cpp
++++ b/src/reader.cpp
+@@ -2,6 +2,7 @@
+ #define READER_CC
+ 
+ #include "../inc/reader.h"
++#include "omp.h"
+ 
+ int num_mode;
+ int sort_shift;
+@@ -379,6 +380,15 @@ int read_tensor(const char* file, csf* res,  coo* debugt, int order_num)
+ 	sort_order = (int*) malloc(nmode*sizeof(int));
+ 	fiber_count = (idx_t*) malloc(nmode*sizeof(idx_t));
+ 
++    // dummy parallel region
++    #pragma omp parallel
++    {
++        int tid = omp_get_thread_num();
++        if (tid >= 10000) {
++            printf("10,000+ threads defined, consider a different par. scheme for less overhead.\n");
++        }
++    }
++
+ 	if(order_num == -1)  // For SpTL1
+ 		order_modes(mlen, nmode, sort_order);
+ 	else if (order_num == -2) // for SpTL1so
+@@ -485,8 +495,11 @@ int read_tensor(const char* file, csf* res,  coo* debugt, int order_num)
+ 
+ 	csf *t = res;
+ 
+-
++	auto start = std::chrono::high_resolution_clock::now();
+ 	coo2csf(pindex, index, vals, nnz,nmode,fiber_count,t,mlen,sort_order,order_num==-1);
++	auto end = std::chrono::high_resolution_clock::now();
++	std::chrono::duration<double> dif = end-start;
++    printf("time for COO->CSF conversion (s): %lf\n", dif.count());
+ 
+ 	if(VERBOSE == VERBOSE_DEBUG)
+ 	{
+@@ -695,4 +708,4 @@ int coo2csf_tensor(const char* file, csf* res,  coo* debugt, int order_num)
+ }
+ 
+ 
+-#endif
+\ No newline at end of file
++#endif
+diff --git a/src/tensor.cpp b/src/tensor.cpp
+index 0b5632c..6ea166b 100644
+--- a/src/tensor.cpp
++++ b/src/tensor.cpp
+@@ -211,6 +211,7 @@ int coo2csf(idx_t** pindex, idx_t* index, TYPE* vals, idx_t nnz, int nmode, idx_
+ 	total_space += nnz*sizeof(idx_t);
+ 	total_space += 3*nmode*sizeof(idx_t);
+ 
++	printf("Total space requirement of the CSF in bytes is %llu\n",total_space);
+ 	if(total_space >= 1073741824)
+ 	{
+ 		// GB
+@@ -703,4 +704,4 @@ int print_fiber(csf* t, int modeid)
+ 
+ 
+ 
+-#endif
+\ No newline at end of file
++#endif

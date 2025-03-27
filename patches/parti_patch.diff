@@ -1,0 +1,477 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 9e9c271..1ed4563 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -75,11 +75,11 @@ if(USE_OPENMP)
+             set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra -Wno-maybe-uninitialized -lrt -qopenmp -O0 -g -DADD_")
+         else()
+             if(USE_KNL)
+-                set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -mmic -std=gnu99 -Wall -Wextra -Wno-maybe-uninitialized -Wno-unused-variable -lrt -qopenmp -O3 -DADD_")
+-                set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -mmic -Wall -Wextra -Wno-maybe-uninitialized -lrt -qopenmp -O3 -DADD_")
++                set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -mmic -std=gnu99 -Wall -Wextra -Wno-maybe-uninitialized -Wno-unused-variable -lrt -qopenmp -O3 -xCORE-AVX512 -qopt-zmm-usage=high -DADD_")
++                set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -mmic -Wall -Wextra -Wno-maybe-uninitialized -lrt -qopenmp -O3 -xCORE-AVX512 -qopt-zmm-usage=high -DADD_")
+             else()
+-                set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=gnu99 -Wall -Wextra -Wno-maybe-uninitialized -Wno-unused-variable -lrt -qopenmp -O3 -DADD_")
+-                set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra -Wno-maybe-uninitialized -lrt -qopenmp -O3 -DADD_")
++                set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=gnu99 -Wall -Wextra -Wno-maybe-uninitialized -Wno-unused-variable -lrt -lmkl_intel_lp64 -lmkl_intel_thread -lmkl_core -qopenmp -O3 -xCORE-AVX512 -qopt-zmm-usage=high -DADD_")
++                set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra -Wno-maybe-uninitialized -lrt -lmkl_intel_lp64 -lmkl_intel_thread -lmkl_core -qopenmp -O3 -xCORE-AVX512 -qopt-zmm-usage=high -DADD_")
+             endif()
+         endif()
+     else()
+@@ -87,8 +87,8 @@ if(USE_OPENMP)
+             set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -D_GNU_SOURCE -Wall -Wextra -Wno-maybe-uninitialized -Wno-unused-variable -lrt -fopenmp -O0 -g -DADD_")
+             set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra -Wno-maybe-uninitialized -fopenmp -O0 -g -DADD_")
+         else()
+-            set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -D_GNU_SOURCE -Wall -Wextra -Wno-maybe-uninitialized -Wno-unused-variable -lrt -fopenmp -O3 -DADD_")
+-            set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra -Wno-maybe-uninitialized -lrt -fopenmp -O3 -DADD_")
++            set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -D_GNU_SOURCE -Wall -Wextra -Wno-maybe-uninitialized -Wno-unused-variable -lrt -fopenmp -O3 -march=native -mprefer-vector-width=512 -DADD_")
++            set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra -Wno-maybe-uninitialized -lrt -fopenmp -O3 -march=native -mprefer-vector-width=512 -DADD_")
+         endif()
+     endif()
+ else()
+diff --git a/build.sh b/build.sh
+index 15dedcb..c332dcd 100755
+--- a/build.sh
++++ b/build.sh
+@@ -2,7 +2,8 @@
+ 
+ set -e
+ 
+-echo "This script will do an out-of-tree build of ParTI into the 'build' directory by calling CMake."
++echo "This script will do an out-of-tree build of ParTI into a directory given as parameter (or the 'build' directory by default) by calling CMake."
++echo "Usage: ./build.sh <DIR_NAME>"
+ echo
+ echo "To make things easier, you can write your personalized CMake options in build.config and it will be passed to CMake."
+ echo
+@@ -12,14 +13,29 @@ echo "==========================================================================
+ echo
+ 
+ declare -a CMAKE_FLAGS
+-[ -e build.config ] && CMAKE_FLAGS=("${CMAKE_FLAGS[@]}" $(<build.config))
+-CMAKE_FLAGS=("${CMAKE_FLAGS[@]}" "$@")
++#[ -e build.config ] && CMAKE_FLAGS=("${CMAKE_FLAGS[@]}" $(<build.config))
++[ -e build.config ] && readarray CMAKE_FLAGS < build.config
++#CMAKE_FLAGS=("${CMAKE_FLAGS[@]}" "$@")
++CMAKE_FLAG_STR=""
++for fidx in "${!CMAKE_FLAGS[@]}"; do
++    [[ "${CMAKE_FLAGS[$fidx]}" != \#* ]] && \
++    CMAKE_FLAG_STR+=$(echo "${CMAKE_FLAGS[$fidx]}" | tr '\n' ' ')
++done
+ 
+-mkdir -p build
+-cd build
++BUILD_DIR=$1
++if [ -z "$BUILD_DIR" ]; then
++    BUILD_DIR="build"
++    echo "No build directory parameter given. Use 'build'."
++fi
+ 
+-cmake "${CMAKE_FLAGS[@]}" ..
++mkdir -p $BUILD_DIR
++cd $BUILD_DIR
++
++#cmake "${CMAKE_FLAGS[@]}" ..
++echo "cmake ${CMAKE_FLAG_STR} .."
++#cmake "${CMAKE_FLAG_STR}" ..
++cmake -DCMAKE_BUILD_TYPE=RelWithDebInfo -DUSE_ICC=ON -DCMAKE_C_COMPILER=icc -DCMAKE_CXX_COMPILER=icpc  -DUSE_OPENMP=ON -DUSE_KNL=OFF -DUSE_CUDA=OFF -DUSE_BLAS=ON -DUSE_LAPACK=ON -DUSE_OpenBLAS=OFF -DUSE_MAGMA=OFF -DUSE_MKL=ON -DMKL_DIR=${INTEL_ONEAPI_MKL_ROOT} ..
+ 
+ make
+ 
+-echo "Finished. Check the 'build' directory for results."
++echo "Finished. Check the '$BUILD_DIR' directory for results."
+diff --git a/examples/convert_hicoo.c b/examples/convert_hicoo.c
+index 01ea0cc..cbf5693 100644
+--- a/examples/convert_hicoo.c
++++ b/examples/convert_hicoo.c
+@@ -83,8 +83,9 @@ int main(int argc, char * const argv[]) {
+     sptAssert(sptSparseTensorToHiCOO(&hitsr, &max_nnzb, &tsr, sb_bits, sk_bits, 1) == 0);
+     sptFreeSparseTensor(&tsr);
+     sptSparseTensorStatusHiCOO(&hitsr, stdout);
+-    sptAssert(sptDumpSparseTensorHiCOO(&hitsr, fo) == 0);
+-    fclose(fo);
++
++    //sptAssert(sptDumpSparseTensorHiCOO(&hitsr, fo) == 0);
++    //fclose(fo);
+ 
+     sptFreeSparseTensorHiCOO(&hitsr);
+ 
+diff --git a/examples/cpd.c b/examples/cpd.c
+index d0b8cca..164f326 100644
+--- a/examples/cpd.c
++++ b/examples/cpd.c
+@@ -43,7 +43,7 @@ int main(int argc, char ** argv) {
+     FILE *fi = NULL, *fo = NULL;
+     sptSparseTensor X;
+     sptIndex R = 16;
+-    sptIndex niters = 5; // 50
++    sptIndex niters = 100; // 50
+     double tol = 1e-5;
+     sptKruskalTensor ktensor;
+     int nloops = 5;
+diff --git a/examples/cpd_hicoo.c b/examples/cpd_hicoo.c
+index f9d4afb..e4f6d22 100644
+--- a/examples/cpd_hicoo.c
++++ b/examples/cpd_hicoo.c
+@@ -57,7 +57,7 @@ int main(int argc, char ** argv) {
+     sptIndex R = 16;
+     int cuda_dev_id = -2;
+     // int nloops = 1; // 5
+-    sptIndex niters = 5; //5; // 50
++    sptIndex niters = 100; //5; // 50
+     double tol = 1e-5;
+     int renumber = 0;
+     int niters_renum = 3;
+diff --git a/examples/mttkrp.c b/examples/mttkrp.c
+index 563c26a..2b8a2d3 100644
+--- a/examples/mttkrp.c
++++ b/examples/mttkrp.c
+@@ -48,7 +48,7 @@ int main(int argc, char ** argv) {
+     sptIndex mode = PARTI_INDEX_MAX;
+     sptIndex R = 16;
+     int dev_id = -2;
+-    int niters = 5;
++    int niters = 100;
+     int use_reduce = 1; // Need to choose from two omp parallel approaches
+     int nt = 1;
+     /* sortcase:
+@@ -131,6 +131,16 @@ int main(int argc, char ** argv) {
+             exit(1);
+         }
+     }
++
++    int *omp_var = (int *) malloc(1000 * omp_get_num_procs() * sizeof(int));
++    #pragma omp parallel for schedule(static)
++    for (int i=0; i < 1000 * omp_get_num_procs(); i++) {
++        omp_var[i] = omp_get_thread_num();
++    }
++    if (omp_var[1000 * omp_get_num_procs() - 1] == 0)
++        printf("Only one thread used. Consider using multiple threads.\n");
++    free(omp_var);
++
+ 
+     if(mode == PARTI_INDEX_MAX) printf("mode: all\n");
+     else printf("mode: %"PARTI_PRI_INDEX "\n", mode);
+diff --git a/examples/mttkrp_hicoo.c b/examples/mttkrp_hicoo.c
+index e237b5d..37bd667 100644
+--- a/examples/mttkrp_hicoo.c
++++ b/examples/mttkrp_hicoo.c
+@@ -24,6 +24,8 @@
+ #include "../src/sptensor/sptensor.h"
+ #include "../src/sptensor/hicoo/hicoo.h"
+ 
++//#define ONLY_GENERATION
++
+ void print_usage(char ** argv) {
+     printf("Usage: %s [options] \n\n", argv[0]);
+     printf("Options: -i INPUT, --input=INPUT (.tns file)\n");
+@@ -51,7 +53,7 @@ int main(int argc, char ** argv) {
+     sptIndex mode = PARTI_INDEX_MAX;
+     sptElementIndex R = 16;
+     int dev_id = -2;
+-    int niters = 5;
++    int niters = 10;
+     int nt = 1;
+     int par_iters = 0;
+     printf("niters: %d\n", niters);
+@@ -114,6 +116,15 @@ int main(int argc, char ** argv) {
+             exit(1);
+         }
+     }
++    int *omp_var = (int *) malloc(1000 * omp_get_num_procs() * sizeof(int));
++    #pragma omp parallel for schedule(static)
++    for (int i=0; i < 1000 * omp_get_num_procs(); i++) {
++        omp_var[i] = omp_get_thread_num();
++    }
++    if (omp_var[1000 * omp_get_num_procs() - 1] == 0)
++        printf("Only one thread used. Consider using multiple threads.\n");
++    free(omp_var);
++
+     if(mode == PARTI_INDEX_MAX) printf("mode: all\n");
+     else printf("mode: %"PARTI_PRI_INDEX "\n", mode);
+     printf("dev_id: %d\n", dev_id);
+@@ -146,10 +157,13 @@ int main(int argc, char ** argv) {
+       U[m] = (sptRankMatrix *)malloc(sizeof(sptRankMatrix));
+     }
+     sptIndex max_ndims = 0;
++    //printf("test: %d\n", 0);
+     for(sptIndex m=0; m<nmodes; ++m) {
++	  //printf("test: %d\n", 1);
+       sptAssert(sptNewRankMatrix(U[m], hitsr.ndims[m], R) == 0);
+-      sptAssert(sptRandomizeRankMatrix(U[m], tsr.ndims[m], R) == 0);
+-      // sptAssert(sptConstantRankMatrix(U[m], 1) == 0);
++      //sptAssert(sptRandomizeRankMatrix(U[m], tsr.ndims[m], R) == 0);
++	  //printf("test: %d\n", 2);
++       sptAssert(sptConstantRankMatrix(U[m], 1) == 0);
+       if(hitsr.ndims[m] > max_ndims)
+         max_ndims = hitsr.ndims[m];
+       factor_bytes += hitsr.ndims[m] * R * sizeof(sptValue);
+@@ -165,7 +179,7 @@ int main(int argc, char ** argv) {
+     free(bytestr);
+ 
+     sptIndex * mats_order = (sptIndex*)malloc(nmodes * sizeof(*mats_order));
+-
++#ifndef ONLY_GENERATION
+     if (mode == PARTI_INDEX_MAX) {
+         for(sptIndex mode=0; mode<nmodes; ++mode) {
+             par_iters = 0;
+@@ -176,7 +190,7 @@ int main(int argc, char ** argv) {
+             /* determine niters or num_kernel_dim to be parallelized */
+             sptIndex sk = (sptIndex)pow(2, hitsr.sk_bits);
+             sptIndex num_kernel_dim = (hitsr.ndims[mode] + sk - 1) / sk;
+-            printf("hitsr.nkiters[mode] / num_kernel_dim: %u (threshold: %u)\n", hitsr.nkiters[mode]/num_kernel_dim, PAR_DEGREE_REDUCE);
++            printf("hitsr.nkiters[mode] / num_kernel_dim: %lu (threshold: %u)\n", hitsr.nkiters[mode]/num_kernel_dim, PAR_DEGREE_REDUCE);
+             if(num_kernel_dim <= PAR_MIN_DEGREE * NUM_CORES && hitsr.nkiters[mode] / num_kernel_dim >= PAR_DEGREE_REDUCE) {
+                 par_iters = 1;
+             }
+@@ -260,7 +274,7 @@ int main(int argc, char ** argv) {
+         /* determine niters or num_kernel_dim to be parallelized */
+         sptIndex sk = (sptIndex)pow(2, hitsr.sk_bits);
+         sptIndex num_kernel_dim = (hitsr.ndims[mode] + sk - 1) / sk;
+-        printf("num_kernel_dim: %u, hitsr.nkiters[mode] / num_kernel_dim: %u\n", num_kernel_dim, hitsr.nkiters[mode]/num_kernel_dim);
++        printf("num_kernel_dim: %lu, hitsr.nkiters[mode] / num_kernel_dim: %lu\n", num_kernel_dim, hitsr.nkiters[mode]/num_kernel_dim);
+         if(num_kernel_dim <= PAR_MIN_DEGREE * NUM_CORES && hitsr.nkiters[mode] / num_kernel_dim >= PAR_DEGREE_REDUCE) {
+             par_iters = 1;
+         }
+@@ -325,7 +339,7 @@ int main(int argc, char ** argv) {
+             sptAssert(sptDumpRankMatrix(U[nmodes], fo) == 0);
+         }
+     }   // End execute a specified mode
+-
++#endif
+     if(fo != NULL) {
+         fclose(fo);
+     }
+diff --git a/examples/mttkrp_hicoo_reorder.c b/examples/mttkrp_hicoo_reorder.c
+index 9ee4bf5..ff20bdd 100644
+--- a/examples/mttkrp_hicoo_reorder.c
++++ b/examples/mttkrp_hicoo_reorder.c
+@@ -296,7 +296,7 @@ int main(int argc, char ** argv)
+             } else if (balanced == 1) {
+                 ratio_schr_ncols = npars / num_kernel_dim;
+             }
+-            printf("Schr ncols / nrows: %u (threshold: %u)\n", ratio_schr_ncols, PAR_DEGREE_REDUCE);
++            printf("Schr ncols / nrows: %lu (threshold: %u)\n", ratio_schr_ncols, PAR_DEGREE_REDUCE);
+             if(num_kernel_dim <= PAR_MIN_DEGREE * NUM_CORES && ratio_schr_ncols >= PAR_DEGREE_REDUCE) {
+                 par_iters = 1;
+             }
+@@ -392,7 +392,7 @@ int main(int argc, char ** argv)
+         /* determine niters or num_kernel_dim to be parallelized */
+         sptIndex sk = (sptIndex)pow(2, hitsr.sk_bits);
+         sptIndex num_kernel_dim = (hitsr.ndims[mode] + sk - 1) / sk;
+-        printf("num_kernel_dim: %u, hitsr.nkiters[mode] / num_kernel_dim: %u\n", num_kernel_dim, hitsr.nkiters[mode]/num_kernel_dim);
++        printf("num_kernel_dim: %lu, hitsr.nkiters[mode] / num_kernel_dim: %lu\n", num_kernel_dim, hitsr.nkiters[mode]/num_kernel_dim);
+         if(num_kernel_dim <= PAR_MIN_DEGREE * NUM_CORES && hitsr.nkiters[mode] / num_kernel_dim >= PAR_DEGREE_REDUCE) {
+             par_iters = 1;
+         }
+diff --git a/include/ParTI.h b/include/ParTI.h
+index 98223a6..3654d42 100644
+--- a/include/ParTI.h
++++ b/include/ParTI.h
+@@ -42,11 +42,11 @@ extern "C" {
+  *************************************************/
+ #ifdef PARTI_INDEX_TYPEWIDTH
+     #undef PARTI_INDEX_TYPEWIDTH
+-    #define PARTI_INDEX_TYPEWIDTH 32
++    #define PARTI_INDEX_TYPEWIDTH 64
+ #endif
+ #ifdef PARTI_VALUE_TYPEWIDTH
+     #undef PARTI_VALUE_TYPEWIDTH
+-    #define PARTI_VALUE_TYPEWIDTH 32
++    #define PARTI_VALUE_TYPEWIDTH 64
+ #endif
+ 
+ #include "includes/types.h"
+diff --git a/include/includes/types.h b/include/includes/types.h
+index 5e4236d..7120b12 100644
+--- a/include/includes/types.h
++++ b/include/includes/types.h
+@@ -38,7 +38,7 @@
+   typedef uint64_t sptIndex;
+   typedef uint64_t sptBlockIndex;
+   #define PARTI_INDEX_MAX UINT64_MAX
+-  #define PARTI_PFI_INDEX PRIu64
++  #define PARTI_PRI_INDEX PRIu64
+   #define PARTI_SCN_INDEX SCNu64
+   #define PARTI_PRI_BLOCK_INDEX PRIu64
+   #define PARTI_SCN_BLOCK_INDEX SCNu64
+@@ -95,4 +95,4 @@ typedef unsigned __int128 sptMortonIndex;
+ // typedef __uint128_t sptMortonIndex;
+ 
+ 
+-#endif
+\ No newline at end of file
++#endif
+diff --git a/src/sptensor/hicoo/dump.c b/src/sptensor/hicoo/dump.c
+index f271b43..70a1f40 100644
+--- a/src/sptensor/hicoo/dump.c
++++ b/src/sptensor/hicoo/dump.c
+@@ -31,14 +31,14 @@ int sptDumpSparseTensorHiCOO(sptSparseTensorHiCOO * const hitsr, FILE *fp)
+     sptIndex mode;
+     sptIndex sk = (sptIndex)pow(2, hitsr->sk_bits);
+ 
+-    iores = fprintf(fp, "%u\n", hitsr->nmodes);
++    iores = fprintf(fp, "%lu\n", hitsr->nmodes);
+     spt_CheckOSError(iores < 0, "SpTns Dump");
+     for(mode = 0; mode < hitsr->nmodes; ++mode) {
+         if(mode != 0) {
+             iores = fputs(" ", fp);
+             spt_CheckOSError(iores < 0, "SpTns Dump");
+         }
+-        iores = fprintf(fp, "%u", hitsr->ndims[mode]);
++        iores = fprintf(fp, "%lu", hitsr->ndims[mode]);
+         spt_CheckOSError(iores < 0, "SpTns Dump");
+     }
+     fputs("\n", fp);
+@@ -46,7 +46,7 @@ int sptDumpSparseTensorHiCOO(sptSparseTensorHiCOO * const hitsr, FILE *fp)
+     sptDumpIndexArray(hitsr->nkiters, hitsr->nmodes, fp);
+     fprintf(fp, "kschr:\n");
+     for(mode = 0; mode < hitsr->nmodes; ++mode) {
+-        fprintf(fp, "mode %u\n", mode);
++        fprintf(fp, "mode %lu\n", mode);
+         for(sptIndex i=0; i<(hitsr->ndims[mode] + sk - 1)/sk; ++i) {
+             sptDumpIndexVector(&hitsr->kschr[mode][i], fp);
+         }
+diff --git a/src/sptensor/hicoo/status.c b/src/sptensor/hicoo/status.c
+index 1ecc548..d304088 100644
+--- a/src/sptensor/hicoo/status.c
++++ b/src/sptensor/hicoo/status.c
+@@ -101,9 +101,17 @@ void sptSparseTensorStatusHiCOO(sptSparseTensorHiCOO *hitsr, FILE *fp)
+   sptNnzIndex median_loc = (nb + 1) / 2 - 1;
+   assert (median_loc >= 0);
+   sptNnzIndex median_nnzb = nnzb_array[median_loc];
++
++  sptNnzIndex q1_loc = (nb + 3) / 4 - 1;
++  sptNnzIndex q1 = nnzb_array[q1_loc];
++  sptNnzIndex q3_loc = (nb * 3 + 3) / 4 - 1;
++  sptNnzIndex q3 = nnzb_array[q3_loc];
++
+   free(nnzb_array);
+   
+   fprintf(fp, "Nnzb: Max=%lu, Min=%lu, Aver=%lu\n", max_nnzb, min_nnzb, aver_nnzb);
++  fprintf(fp, "Nnzb: q1=%lu, q2=%lu, q3=%lu\n", q1, median_nnzb, q3);
++
+   fprintf(fp, "cb: Max=%.3lf, Min=%.3lf, Aver=%.3lf\n", (double)max_nnzb / sb, (double)min_nnzb / sb, (double)aver_nnzb / sb);
+   fprintf(fp, "median cb: %.3lf, geometric mean cb: %.3lf\n", (double)median_nnzb / sb, geo_mean_nnzb);
+   fprintf(fp, "alpha_b: %lf\n", (double)(hitsr->bptr.len - 1) / hitsr->nnz);
+@@ -115,4 +123,4 @@ void sptSparseTensorStatusHiCOO(sptSparseTensorHiCOO *hitsr, FILE *fp)
+   fprintf(fp, "Suggest num_tasks should in [%d, %d] PAR_DEGREE: [%d, %d]. For parallel efficiency\n", PAR_MIN_DEGREE * NUM_CORES, PAR_MAX_DEGREE * NUM_CORES, PAR_MIN_DEGREE, PAR_MAX_DEGREE);
+   fprintf(fp, "\n\n");
+ 
+-}
+\ No newline at end of file
++}
+diff --git a/src/sptensor/load.c b/src/sptensor/load.c
+index b8f4cd6..7eb68a3 100644
+--- a/src/sptensor/load.c
++++ b/src/sptensor/load.c
+@@ -30,8 +30,13 @@
+  */
+ int sptLoadSparseTensor(sptSparseTensor *tsr, sptIndex start_index, FILE *fp) {
+     int iores, retval;
++    unsigned long tmpNNZ;
++    char sptensstr[32];
+     sptIndex mode;
+-    iores = fscanf(fp, "%u", &tsr->nmodes);
++    // dump tt type from stns format
++    iores = fscanf(fp, "%s", sptensstr);
++
++    iores = fscanf(fp, "%lu", &tsr->nmodes);
+     spt_CheckOSError(iores < 0, "SpTns Load");
+     /* Only allocate space for sortorder, initialized to 0s. */
+     tsr->sortorder = malloc(tsr->nmodes * sizeof tsr->sortorder[0]);
+@@ -40,9 +45,12 @@ int sptLoadSparseTensor(sptSparseTensor *tsr, sptIndex start_index, FILE *fp) {
+     tsr->ndims = malloc(tsr->nmodes * sizeof *tsr->ndims);
+     spt_CheckOSError(!tsr->ndims, "SpTns Load");
+     for(mode = 0; mode < tsr->nmodes; ++mode) {
+-        iores = fscanf(fp, "%u", &tsr->ndims[mode]);
++        iores = fscanf(fp, "%lu", &tsr->ndims[mode]);
+         spt_CheckOSError(iores != 1, "SpTns Load");
+     }
++    // dump NNZ from stns
++    iores = fscanf(fp, "%lu", &tmpNNZ);
++
+     tsr->nnz = 0;
+     tsr->inds = malloc(tsr->nmodes * sizeof *tsr->inds);
+     spt_CheckOSError(!tsr->inds, "SpTns Load");
+@@ -56,7 +64,7 @@ int sptLoadSparseTensor(sptSparseTensor *tsr, sptIndex start_index, FILE *fp) {
+         double value;
+         for(mode = 0; mode < tsr->nmodes; ++mode) {
+             sptIndex index;
+-            iores = fscanf(fp, "%u", &index);
++            iores = fscanf(fp, "%lu", &index);
+             if(iores != 1) {
+                 retval = -1;
+                 break;
+@@ -76,6 +84,7 @@ int sptLoadSparseTensor(sptSparseTensor *tsr, sptIndex start_index, FILE *fp) {
+             ++tsr->nnz;
+         }
+     }
++    assert(tsr->nnz == tmpNNZ);
+     for(mode = 0; mode < tsr->nmodes; ++mode) {
+         tsr->inds[mode].len = tsr->nnz;
+     }
+@@ -92,7 +101,7 @@ void sptLoadShuffleFile(sptSparseTensor *tsr, FILE *fs, sptIndex ** map_inds)
+     for(sptIndex mode = 0; mode < tsr->nmodes; ++mode) {
+         dim_count += tsr->ndims[mode];
+         for(sptIndex i = 0; i < tsr->ndims[mode]; ++i) {
+-            iores = fscanf(fs, "%u", &(map_inds[mode][i]));
++            iores = fscanf(fs, "%lu", &(map_inds[mode][i]));
+             if(iores != 1) {
+                 return;
+             }
+@@ -103,4 +112,4 @@ void sptLoadShuffleFile(sptSparseTensor *tsr, FILE *fs, sptIndex ** map_inds)
+     sptAssert(dim_count == line_count);    
+     
+     return;
+-}
+\ No newline at end of file
++}
+diff --git a/src/sptensor/reorder.c b/src/sptensor/reorder.c
+index 9bcc510..34295f0 100644
+--- a/src/sptensor/reorder.c
++++ b/src/sptensor/reorder.c
+@@ -55,7 +55,7 @@ void sptIndexRenumber(sptSparseTensor * tsr, sptIndex ** newIndices, int renumbe
+ 
+         for (its = 0; its < iterations; its++)
+         {
+-            printf("[Lexi-order] Optimizing the numbering for its %u\n", its+1);
++            printf("[Lexi-order] Optimizing the numbering for its %lu\n", its+1);
+             for (m = 0; m < nmodes; m++)
+                 sptLexiOrderPerMode(&tsr_temp, m, orgIds, tk);
+         }
+@@ -305,7 +305,7 @@ void sptLexiOrderPerMode(sptSparseTensor * tsr, sptIndex mode, sptIndex ** orgId
+     }
+     sptSparseTensorSortIndexExceptSingleMode(tsr, 1, mode_order, tk);
+     t1 = u_seconds()-t0;
+-    printf("mode %u, sort time %.2f\n", mode, t1);
++    printf("mode %lu, sort time %.2f\n", mode, t1);
+ 
+     /* we matricize this (others x thisDim), whose columns will be renumbered */
+     /* on the matrix all arrays are from 1, and all indices are from 1. */
+@@ -338,7 +338,7 @@ void sptLexiOrderPerMode(sptSparseTensor * tsr, sptIndex mode, sptIndex ** orgId
+     rowPtrs[atRowPlus1] = mtrxNnz;
+     mtxNrows = atRowPlus1-1;
+     t1 =u_seconds()-t0;
+-    printf("mode %u, create time %.2f\n", mode, t1);
++    printf("mode %lu, create time %.2f\n", mode, t1);
+     
+     rowPtrs = realloc(rowPtrs, (sizeof(sptNnzIndex) * (mtxNrows + 2)));
+     cprm = (sptIndex *) malloc(sizeof(sptIndex) * (mode_dim + 1));
+@@ -348,7 +348,7 @@ void sptLexiOrderPerMode(sptSparseTensor * tsr, sptIndex mode, sptIndex ** orgId
+     t0 = u_seconds();
+     lexOrderThem(mtxNrows, mode_dim, rowPtrs, colIds, cprm);
+     t1 =u_seconds()-t0;
+-    printf("mode %u, lexorder time %.2f\n", mode, t1);
++    printf("mode %lu, lexorder time %.2f\n", mode, t1);
+ 
+     /* update orgIds and modify coords */
+     for (c=0; c < mode_dim; c++)
+@@ -461,7 +461,7 @@ static void fillHypergraphFromCoo(basicHypergraph *hg, sptIndex nm, sptNnzIndex
+         dimSizesPrefixSum[i] = totalSizes;
+         totalSizes += ndims[i];
+     }
+-    printf("allocating hyp %u %lu\n", nm, nnz);
++    printf("allocating hyp %lu %lu\n", nm, nnz);
+     
+     allocateHypergraphData(hg, totalSizes, nnz, nnz * nm);
+     

@@ -1,0 +1,105 @@
+diff --git a/Makefile b/Makefile
+index c7e492f..fda4b81 100644
+--- a/Makefile
++++ b/Makefile
+@@ -11,6 +11,7 @@ Q         ?= @
+ # DO NOT EDIT BELOW
+ include ./config.mk
+ include $(MAKE_DIR)/include_$(COMPILER).mk
++include $(MAKE_DIR)/include_LIKWID.mk
+ 
+ space := $(eval) $(eval)
+ ifneq ($(strip $(MODES_SPECIALIZED)),0)
+diff --git a/config.mk b/config.mk
+index 834c1a1..81c3d29 100644
+--- a/config.mk
++++ b/config.mk
+@@ -9,6 +9,8 @@ COMPILER = ICC
+ # Supported: MKL, OPENBLAS
+ BLAS_LIBRARY = MKL
+ 
++ENABLE_LIKWID ?= false
++
+ # either 64 or 128
+ ALTO_MASK_LENGTH = 64
+ 
+diff --git a/include/apr.hpp b/include/apr.hpp
+index 58e2001..b6cbee6 100644
+--- a/include/apr.hpp
++++ b/include/apr.hpp
+@@ -6,6 +6,7 @@
+ #include "kruskal_model.hpp"
+ #include "alto.hpp"
+ #include "omp.h"
++#include "likwid-marker.h"
+ 
+ #define MIN_APR_REUSE 4
+ #define OTF
+@@ -1201,8 +1202,12 @@ cp_apr_alto(AltoTensor<LIT>* AT, KruskalModel* M, int max_iters, int max_inner_i
+                 // Line 8 in Algorithm 3 of the CP-APR paper
+                 // Calculate Phi^(n)
+                 // CalculatePhi_OTF(Phi_n, AT, M, n, eps_div_zero);
++                #pragma omp parallel
++                { LIKWID_MARKER_START("APR_PHI"); }
+ 				// CalculatePhi_alto_OTF_base(Phi_n, AT, M, n, eps_div_zero, ofibs);
+                 CalculatePhi_alto_par(Phi_n, AT, M, n, eps_div_zero, ofibs, rank, usePrecomp);
++                #pragma omp parallel
++                { LIKWID_MARKER_STOP("APR_PHI"); }
+ 
+                 double tmp = omp_get_wtime() - wtime_t;
+ 				wtime_apr_phi += tmp;
+diff --git a/src/main.cpp b/src/main.cpp
+index 140dcae..54da6b1 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -28,6 +28,7 @@
+ #ifdef memtrace
+   #include <numaif.h>
+ #endif
++#include "likwid-marker.h"
+ 
+ #if ALTO_MASK_LENGTH == 64
+     typedef unsigned long long LIType;
+@@ -247,6 +248,9 @@ int main(int argc, char** argv)
+ 		} // switch (c)
+ 	} // while ((c = getopt_long(...)))
+ 
++    LIKWID_MARKER_INIT;
++    LIKWID_MARKER_REGISTER("APR_PHI");
++
+ #ifdef memtrace
+ 	printf("Before any initialization\n");
+ 	long long pre_n0, pre_n1;
+@@ -328,6 +332,7 @@ int main(int argc, char** argv)
+ 	post_n1 = node_mem(1, "Active:");
+ 	printf("memory N0 %lld B N1 %lld B\n", (post_n0 - pre_n0), (post_n1 - pre_n1));
+ #endif
++        LIKWID_MARKER_CLOSE;
+ 	    return 0;
+     }
+ 
+@@ -380,6 +385,7 @@ int main(int argc, char** argv)
+     // Cleanup
+ 	DestroyKruskalModel(M);
+ 	//destroy_alto(AT);
++    LIKWID_MARKER_CLOSE;
+ 	return 0;
+ }
+ 
+@@ -505,10 +511,12 @@ void BenchmarkAlto(SparseTensor* X, Model model, int max_iters, int max_inner, F
+ #endif
+ 	// ---------------------------------------------------------------- //
+ 	// Cleanup
+-    for(int m = 0; m < AT->nmode; m++) {
+-	    AlignedFree(factors[m]);
+-	}
+-	AlignedFree(factors);
++    if (model == ALS) {
++        for(int m = 0; m < AT->nmode; m++) {
++	        AlignedFree(factors[m]);
++	    }
++	    AlignedFree(factors);
++    }
+     if (model == APR) {
+         DestroyKruskalModel(M);
+         // DestroySparseTensor(X);

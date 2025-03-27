@@ -1,0 +1,138 @@
+diff --git a/sparten/CpAprBase.cpp b/sparten/CpAprBase.cpp
+index 3afeef5..3d56505 100644
+--- a/sparten/CpAprBase.cpp
++++ b/sparten/CpAprBase.cpp
+@@ -415,6 +415,16 @@ void CpAprBase<SparseValue, KruskalValue, ElemIdx, SubIdx>::progress() const
+   log.print(message.str(), Log::DEBUG_1);
+ }
+ 
++template<class SparseValue, class KruskalValue, class ElemIdx, class SubIdx>
++void CpAprBase<SparseValue, KruskalValue, ElemIdx, SubIdx>::printProgress() const
++{
++    printf("::Progress::\n\tNumber of iterations completed = %d\n\tSolution Converged = %s\n", _nOuterIter, (_isConverged ? "true" : "false"));
++    printf("\tKKT Violation %e\n\tNumber of nonzero violations %d\n\tTolerance = %f\n", _errorNorm, _numNonzeroViolations, _tolerance);
++    printf("\tMaximum number of outer iterations = %d\n\tMaximum number of inner iterations = %d\n", _maxOuterIter, _maxInnerIter);
++    printf("\tOffset = %f\n\tOffset tolerance= %e\n\tProgress Interval = %d\n\teps = %e\n", _offsetValue, _offsetTolerance, _progressInterval, _eps);
++}
++
++
+ // Explicit instantiation
+ template class CpAprBase<type::SubIdx, float, type::SubIdx, type::SubIdx>;
+ template class CpAprBase<type::SubIdx, float, type::ElemIdx, type::SubIdx>;
+diff --git a/sparten/CpAprBase.h b/sparten/CpAprBase.h
+index d4bcdd3..12c0a31 100644
+--- a/sparten/CpAprBase.h
++++ b/sparten/CpAprBase.h
+@@ -69,6 +69,7 @@ public:
+   virtual void set_progress_interval(SubIdx progressInterval);      //!< Sets progress interval for output
+   virtual void set_eps(KruskalValue eps);                           //!< Sets minimum value for protection against division-by-zero
+   virtual void progress() const;                                    //!< Prints the progress information
++  virtual void printProgress() const;                                    //!< Prints the progress information
+ 
+   class Iterator {
+   public:
+@@ -87,6 +88,7 @@ protected:
+   SubIdx _progressInterval;                                         //!< Specified how often CpApr will output progress information (i.e., number of iterations between output)
+   SubIdx _nOuterIter;                                               //!< Number of outer iterations performed
+   SubIdx _nInnerIter;                                               //!< Number of inner iterations performed, total
++  SubIdx _nInnerIterTot;
+   SubIdx _nInnerIterDim;                                            //!< Number of inner iterations performed, per dim, per outer iteration
+   SubIdx _nFlops;                                                   //!< Number of FLOPS performed, total
+   KruskalValue _tolerance;                                          //!< Stop tolerance for convergence criteria
+diff --git a/sparten/CpAprMultiplicativeUpdate.cpp b/sparten/CpAprMultiplicativeUpdate.cpp
+index 326b28a..54cdd26 100644
+--- a/sparten/CpAprMultiplicativeUpdate.cpp
++++ b/sparten/CpAprMultiplicativeUpdate.cpp
+@@ -202,9 +202,11 @@ void CpAprMultiplicativeUpdate<SparseValue, KruskalValue, ElemIdx, SubIdx>::comp
+   double permuteTimerSeconds = 0.0;
+   double tmpTime;
+   std::vector<double> computeTimePerMode(sparseInput.get_nDim());
++  std::vector<int> itersPerMode(sparseInput.get_nDim());
+   for ( auto iDim : sparseInput.get_dim() )
+   {
+     computeTimePerMode[iDim] = 0;
++    itersPerMode[iDim] = 0;
+   }
+ 
+   this->_nOuterIter = 0;
+@@ -248,8 +250,9 @@ void CpAprMultiplicativeUpdate<SparseValue, KruskalValue, ElemIdx, SubIdx>::comp
+     log.print("nOuterIter: " + std::to_string(this->_nOuterIter), Log::DEBUG_1);
+     this->_numNonzeroViolations = 0;
+     this->_nInnerIter = 0;
+-    this->_isConverged = true;
+-
++    // BENCHMARK MODE
++    //this->_isConverged = true;
++    this->_isConverged = false;
+     for (auto iDim : sparseInput.get_dim())
+ 
+     {
+@@ -316,6 +319,7 @@ void CpAprMultiplicativeUpdate<SparseValue, KruskalValue, ElemIdx, SubIdx>::comp
+         tmpTime = multiplicativeUpdateTimer.seconds();
+         multiplicativeUpdateTimerSeconds += tmpTime;
+         computeTimePerMode[iDim] += tmpTime;
++        itersPerMode[iDim]++;
+         ++innerLoopCount;
+ 
+         phi_flops += 4*nnzx*R + nnzx - R;
+@@ -327,6 +331,7 @@ void CpAprMultiplicativeUpdate<SparseValue, KruskalValue, ElemIdx, SubIdx>::comp
+ #endif
+       }
+       this->_nInnerIter += innerLoopCount;
++      this->_nInnerIterTot += innerLoopCount;
+       if(localConverged == false)
+       {
+         this->_isConverged = false;
+@@ -368,6 +373,7 @@ void CpAprMultiplicativeUpdate<SparseValue, KruskalValue, ElemIdx, SubIdx>::comp
+       log.print("==========\nComputational cost = " + std::to_string(this->_nFlops), Log::DEBUG_1);
+       //std::cout << "==========\nComputational cost = " << this->_nFlops << std::endl;
+       this->progress();
++      this->printProgress();
+     }
+   }
+ 
+@@ -383,6 +389,7 @@ void CpAprMultiplicativeUpdate<SparseValue, KruskalValue, ElemIdx, SubIdx>::comp
+   if (this->_nOuterIter % this->_progressInterval != 0)
+   {
+       this->progress();
++      this->printProgress();
+   }
+ 
+   // Output timing information
+@@ -518,7 +525,9 @@ bool CpAprMultiplicativeUpdate<SparseValue, KruskalValue, ElemIdx, SubIdx>::mult
+   }
+   log.print("\t\t\tCpApr::multiplicative_update() Core: " + std::to_string(multiplicativeUpdateCoreTimer.seconds()) + " s\n", Log::DEBUG_2);
+ 
+-  return kktViolation;
++  // BENCHMARK MODE
++  //return kktViolation;
++  return false;
+ }
+ 
+ template<class SparseValue, class KruskalValue, class ElemIdx, class SubIdx>
+@@ -841,7 +850,12 @@ void CpAprMultiplicativeUpdate<SparseValue, KruskalValue, ElemIdx, SubIdx>::prog
+   log.print(message_release.str(), Log::RELEASE);
+ 
+   CpAprBase<SparseValue, KruskalValue, ElemIdx, SubIdx>::progress();
++}
+ 
++template<class SparseValue, class KruskalValue, class ElemIdx, class SubIdx>
++void CpAprMultiplicativeUpdate<SparseValue, KruskalValue, ElemIdx, SubIdx>::printProgress() const
++{
++    printf("Iter % 4d: Inner Its = % 2d, KKT Violation = %e, nViolations = %d\n", this->_nOuterIter, this->_nInnerIter, this->_errorNorm, this->_numNonzeroViolations);
+ }
+ 
+ // Explicit instantiation
+diff --git a/sparten/CpAprMultiplicativeUpdate.h b/sparten/CpAprMultiplicativeUpdate.h
+index b4e1e4c..b915a68 100644
+--- a/sparten/CpAprMultiplicativeUpdate.h
++++ b/sparten/CpAprMultiplicativeUpdate.h
+@@ -53,6 +53,8 @@ public:
+   //virtual void compute(KruskalTensor<KruskalValue, SubIdx> &kruskalOutput, KruskalTensor<KruskalValue, SubIdx> const &kruskalInput) override;        //!< Performs Canonical Polyadic Alternating Poisson Regression
+ 
+   virtual void progress() const override;                           //!< Prints the progress information
++  virtual void printProgress() const override;                           //!< Prints the progress information
++  //virtual double computeLikelihood(KruskalTensor<KruskalValue, SubIdx> &kruskalOutput, SparseTensor<SparseValue, ElemIdx, SubIdx> const &sparseInput) const;
+ 
+ protected:
+   FactorMatrix<KruskalValue> _pi;                                   //!< Buffer for Pi (Nnz * nComponents)

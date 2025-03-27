@@ -1,0 +1,1494 @@
+diff --git a/cmake/flags.cmake b/cmake/flags.cmake
+index 9fca602..dcdbc4b 100644
+--- a/cmake/flags.cmake
++++ b/cmake/flags.cmake
+@@ -9,7 +9,7 @@ set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fstrict-aliasing")
+ set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fPIC")
+ 
+ if(${CMAKE_C_COMPILER_ID} STREQUAL "Intel")
+-  set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -xHost")
++  set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -xHost -qopt-zmm-usage=high")
+ else()
+   set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -march=native")
+   set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -ftree-vectorize")
+diff --git a/configure b/configure
+index bd06426..3cfd31e 100755
+--- a/configure
++++ b/configure
+@@ -142,6 +142,8 @@ show_help() {
+ 
+ 
+ #CONFIG_FLAGS="-DCMAKE_VERBOSE_MAKEFILE=1"
++CONFIG_FLAGS="-DCFLAGS='-I${LIKWID_INCDIR} -DLIKWID_PERFMON' -DLDFLAGS='-L${LIKWID_LIBDIR} -llikwid'"
++#CONFIG_FLAGS="CFLAGS='-I${LIKWID_INCDIR} -DLIKWID_PERFMON'"
+ CONFIG_FLAGS=""
+ 
+ 
+diff --git a/src/bench.c b/src/bench.c
+index b510123..7241a68 100644
+--- a/src/bench.c
++++ b/src/bench.c
+@@ -15,6 +15,8 @@
+ #include "stats.h"
+ #include "util.h"
+ 
++//#define ONLY_GENERATION
++
+ static void p_log_mat(
+   char const * const ofname,
+   matrix_t const * const mat,
+@@ -80,7 +82,7 @@ void bench_splatt(
+   printf("SPLATT-STORAGE: %s\n\n", bstr);
+   free(bstr);
+ 
+-  timer_start(&timers[TIMER_SPLATT]);
++  timer_start_splatt(&timers[TIMER_SPLATT]);
+ 
+   /* for each # threads */
+   for(idx_t t=0; t < nruns; ++t) {
+@@ -96,7 +98,7 @@ void bench_splatt(
+       for(idx_t m=0; m < tt->nmodes; ++m) {
+         timer_fstart(&modetime);
+         mttkrp_splatt(ft + m, mats, m, thds, nthreads);
+-        timer_stop(&modetime);
++        timer_stop_splatt(&modetime);
+         printf("  mode %" SPLATT_PF_IDX " %0.3fs\n", m+1, modetime.seconds);
+         if(opts->write && t == 0 && i == 0) {
+           idx_t oldI = mats[MAX_NMODES]->I;
+@@ -106,7 +108,7 @@ void bench_splatt(
+           mats[MAX_NMODES]->I = oldI;
+         }
+       }
+-      timer_stop(&itertime);
++      timer_stop_splatt(&itertime);
+       printf("    its = %3"SPLATT_PF_IDX" (%0.3fs)\n", i+1, itertime.seconds);
+     }
+ 
+@@ -117,7 +119,7 @@ void bench_splatt(
+       printf("\n");
+     }
+   }
+-  timer_stop(&timers[TIMER_SPLATT]);
++  timer_stop_splatt(&timers[TIMER_SPLATT]);
+ 
+   thd_free(thds, threads[nruns-1]);
+   /* clean up */
+@@ -135,6 +137,7 @@ void bench_csf(
+   matrix_t ** mats,
+   bench_opts const * const opts)
+ {
++  idx_t const tmode = opts->tmode;
+   idx_t const niters = opts->niters;
+   idx_t const * const threads = opts->threads;
+   idx_t const nruns = opts->nruns;
+@@ -145,10 +148,19 @@ void bench_csf(
+ 
+   sp_timer_t itertime;
+   sp_timer_t modetime;
++  sp_timer_t formattime;
+ 
+   double * cpd_opts = splatt_default_opts();
+-  cpd_opts[SPLATT_OPTION_CSF_ALLOC] = SPLATT_CSF_ONEMODE;
+-  cpd_opts[SPLATT_OPTION_TILE] = SPLATT_DENSETILE;
++  cpd_opts[SPLATT_OPTION_CSF_ALLOC] = SPLATT_CSF_ALLMODE;
++  //cpd_opts[SPLATT_OPTION_CSF_ALLOC] = SPLATT_CSF_TWOMODE;
++  if(opts->tile){
++	  printf("tilling enabled\n");
++	  cpd_opts[SPLATT_OPTION_TILE] = SPLATT_DENSETILE;
++  }
++  else {
++	  printf("tilling disabled\n");
++	  cpd_opts[SPLATT_OPTION_TILE] = SPLATT_NOTILE;
++  }
+   cpd_opts[SPLATT_OPTION_NTHREADS] = threads[nruns-1];
+ 
+   idx_t const nfactors = mats[0]->J;
+@@ -158,9 +170,12 @@ void bench_csf(
+     TILE_SIZES[0] * nfactors * sizeof(val_t) + 64,
+     (tt->nmodes * nfactors * sizeof(val_t)) + 64);
+ 
++  printf("** CSF **\n");
++  timer_fstart(&formattime);
+   splatt_csf * cs = csf_alloc(tt, cpd_opts);
++  timer_stop_splatt(&formattime);
++  printf("CSF conversion time (%0.5fs)\n", formattime.seconds);
+ 
+-  printf("** CSF **\n");
+   unsigned long cs_bytes = csf_storage(cs, cpd_opts);
+   char * bstr = bytes_str(cs_bytes);
+   printf("CSF-STORAGE: %s\n\n", bstr);
+@@ -168,8 +183,8 @@ void bench_csf(
+ 
+   stats_csf(cs);
+   printf("\n");
+-
+-  timer_start(&timers[TIMER_MISC]);
++#ifndef ONLY_GENERATION
++  timer_start_splatt(&timers[TIMER_MISC]);
+ 
+   /* for each # threads */
+   for(idx_t t=0; t < nruns; ++t) {
+@@ -183,14 +198,16 @@ void bench_csf(
+ 
+     splatt_mttkrp_ws * ws = splatt_mttkrp_alloc_ws(cs, nfactors, cpd_opts);
+ 
++    printf("tmode %" SPLATT_PF_IDX "\n", tmode);
++    idx_t m=tmode;
++    timer_fstart(&itertime);
+     for(idx_t i=0; i < niters; ++i) {
+-      timer_fstart(&itertime);
+       /* time each mode */
+-      for(idx_t m=0; m < tt->nmodes; ++m) {
+-        timer_fstart(&modetime);
++      //for(idx_t m=0; m < tt->nmodes; ++m) {
++        //timer_fstart(&modetime);
+         mttkrp_csf(cs, mats, m, thds, ws, cpd_opts);
+-        timer_stop(&modetime);
+-        printf("  mode %" SPLATT_PF_IDX " %0.3fs\n", m+1, modetime.seconds);
++        //timer_stop_splatt(&modetime);
++        //printf("  mode %" SPLATT_PF_IDX " %0.3fs\n", m+1, modetime.seconds);
+         if(opts->write && t == nruns-1 && i == 0) {
+           idx_t oldI = mats[MAX_NMODES]->I;
+           mats[MAX_NMODES]->I = tt->dims[m];
+@@ -198,21 +215,23 @@ void bench_csf(
+           p_log_mat(matname, mats[MAX_NMODES], opts->perm->iperms[m]);
+           mats[MAX_NMODES]->I = oldI;
+         }
+-      }
+-      timer_stop(&itertime);
+-      printf("    its = %3"SPLATT_PF_IDX" (%0.3fs)\n", i+1, itertime.seconds);
++      //}
+     }
++	timer_stop_splatt(&itertime);
++	printf("its = %3"SPLATT_PF_IDX" (%0.5fs)\n", niters, itertime.seconds);
+ 
+     splatt_mttkrp_free_ws(ws);
+ 
++#if 0
+     /* output load balance info */
+     if(nruns > 1 || nthreads > 1) {
+       thd_times(thds, threads[nruns-1]);
+       thd_reset(thds, threads[nruns-1]);
+       printf("\n");
+     }
++#endif
+   }
+-  timer_stop(&timers[TIMER_MISC]);
++  timer_stop_splatt(&timers[TIMER_MISC]);
+ 
+   /* clean up */
+   csf_free(cs, cpd_opts);
+@@ -221,6 +240,7 @@ void bench_csf(
+ 
+   /* fix any matrices that we shuffled */
+   p_shuffle_mats(mats, opts->perm->iperms, tt->nmodes);
++#endif
+ }
+ 
+ void bench_giga(
+@@ -251,7 +271,7 @@ void bench_giga(
+   }
+   colmats[MAX_NMODES] = mat_mkcol(mats[MAX_NMODES]);
+ 
+-  timer_start(&timers[TIMER_GIGA]);
++  timer_start_splatt(&timers[TIMER_GIGA]);
+   for(idx_t t=0; t < nruns; ++t) {
+     idx_t const nthreads = threads[t];
+     splatt_omp_set_num_threads(nthreads);
+@@ -264,7 +284,7 @@ void bench_giga(
+       for(idx_t m=0; m < tt->nmodes; ++m) {
+         timer_fstart(&modetime);
+         mttkrp_giga(unfolds[m], colmats, m, scratch);
+-        timer_stop(&modetime);
++        timer_stop_splatt(&modetime);
+         printf("  mode %"SPLATT_PF_IDX" %0.3fs\n", m+1, modetime.seconds);
+         if(opts->write && t == 0 && i == 0) {
+           colmats[MAX_NMODES]->I = tt->dims[m];
+@@ -272,7 +292,7 @@ void bench_giga(
+           p_log_mat(matname, colmats[MAX_NMODES], opts->perm->iperms[m]);
+         }
+       }
+-      timer_stop(&itertime);
++      timer_stop_splatt(&itertime);
+       printf("    its = %3"SPLATT_PF_IDX" (%0.3fs)\n", i+1, itertime.seconds);
+     }
+ 
+@@ -283,7 +303,7 @@ void bench_giga(
+       printf("\n");
+     }
+   }
+-  timer_stop(&timers[TIMER_GIGA]);
++  timer_stop_splatt(&timers[TIMER_GIGA]);
+ 
+   thd_free(thds, threads[nruns-1]);
+   for(idx_t m=0; m < tt->nmodes; ++m) {
+@@ -321,7 +341,7 @@ void bench_coord(
+   printf("COORD-STORAGE: %s\n\n", bstr);
+   free(bstr);
+ 
+-  timer_start(&timers[TIMER_MISC]);
++  timer_start_splatt(&timers[TIMER_MISC]);
+ 
+   /* for each # threads */
+   for(idx_t t=0; t < nruns; ++t) {
+@@ -337,7 +357,7 @@ void bench_coord(
+       for(idx_t m=0; m < tt->nmodes; ++m) {
+         timer_fstart(&modetime);
+         mttkrp_stream(tt, mats, m);
+-        timer_stop(&modetime);
++        timer_stop_splatt(&modetime);
+         printf("  mode %" SPLATT_PF_IDX " %0.3fs\n", m+1, modetime.seconds);
+         if(opts->write && t == 0 && i == 0) {
+           idx_t oldI = mats[MAX_NMODES]->I;
+@@ -347,11 +367,11 @@ void bench_coord(
+           mats[MAX_NMODES]->I = oldI;
+         }
+       }
+-      timer_stop(&itertime);
++      timer_stop_splatt(&itertime);
+       printf("    its = %3"SPLATT_PF_IDX" (%0.3fs)\n", i+1, itertime.seconds);
+     }
+   }
+-  timer_stop(&timers[TIMER_MISC]);
++  timer_stop_splatt(&timers[TIMER_MISC]);
+ 
+   /* fix any matrices that we shuffled */
+   p_shuffle_mats(mats, opts->perm->iperms, tt->nmodes);
+@@ -387,7 +407,7 @@ void bench_ttbox(
+   printf("** TTBOX **\n");
+   val_t * scratch = (val_t *) splatt_malloc(tt->nnz * sizeof(val_t));
+ 
+-  timer_start(&timers[TIMER_TTBOX]);
++  timer_start_splatt(&timers[TIMER_TTBOX]);
+   for(idx_t t=0; t < nruns; ++t) {
+     idx_t const nthreads = threads[t];
+     splatt_omp_set_num_threads(nthreads);
+@@ -400,7 +420,7 @@ void bench_ttbox(
+       for(idx_t m=0; m < tt->nmodes; ++m) {
+         timer_fstart(&modetime);
+         mttkrp_ttbox(tt, colmats, m, scratch);
+-        timer_stop(&modetime);
++        timer_stop_splatt(&modetime);
+         printf("  mode %"SPLATT_PF_IDX" %0.3fs\n", m+1, modetime.seconds);
+         if(opts->write && t == 0 && i == 0) {
+           colmats[MAX_NMODES]->I = tt->dims[m];
+@@ -408,7 +428,7 @@ void bench_ttbox(
+           p_log_mat(matname, colmats[MAX_NMODES], opts->perm->iperms[m]);
+         }
+       }
+-      timer_stop(&itertime);
++      timer_stop_splatt(&itertime);
+       printf("    its = %3"SPLATT_PF_IDX" (%0.3fs)\n", i+1, itertime.seconds);
+     }
+ 
+@@ -420,7 +440,7 @@ void bench_ttbox(
+       printf("\n");
+     }
+   }
+-  timer_stop(&timers[TIMER_TTBOX]);
++  timer_stop_splatt(&timers[TIMER_TTBOX]);
+ 
+   thd_free(thds, threads[nruns-1]);
+   free(scratch);
+diff --git a/src/bench.h b/src/bench.h
+index 8829332..5ba0894 100644
+--- a/src/bench.h
++++ b/src/bench.h
+@@ -17,6 +17,7 @@
+  *****************************************************************************/
+ typedef struct
+ {
++  idx_t tmode;
+   idx_t niters;
+   idx_t * threads;
+   idx_t nruns;
+diff --git a/src/cmds/cmd_bench.c b/src/cmds/cmd_bench.c
+index 4edd0f5..bd96ee0 100644
+--- a/src/cmds/cmd_bench.c
++++ b/src/cmds/cmd_bench.c
+@@ -58,6 +58,7 @@ typedef struct
+   int which[ALG_NALGS];
+   char * algerr;
+   char * permerr;
++  idx_t tmode;
+   idx_t niters;
+   idx_t nthreads;
+   idx_t rank;
+@@ -71,6 +72,7 @@ typedef struct
+ 
+ static struct argp_option bench_options[] = {
+   {"alg", 'a', "ALG", 0, "algorithm to benchmark"},
++  {"tmode", 'n', "MODE", 0, "target mode for MTTKRP (default: 0)"},
+   {"iters", 'i', "NITERS", 0, "number of iterations to use (default: 5)"},
+   {"mode", 'm', "MODE", 0, "mode basis for hgraph reordering (default: 1)"},
+   {"threads", 't', "NTHREADS", 0, "number of threads to use (default: 1)"},
+@@ -109,6 +111,8 @@ static error_t parse_bench_opt(
+       args->algerr = arg;
+     }
+     break;
++  case 'n':
++    args->tmode = atoi(arg);
+   case 'i':
+     args->niters = atoi(arg);
+     break;
+@@ -204,6 +208,7 @@ int splatt_bench(
+   args.pfname = NULL;
+   args.algerr = NULL;
+   args.permerr = NULL;
++  args.tmode = 0;
+   args.niters = 5;
+   args.nthreads = 1;
+   args.scale = 0;
+@@ -233,6 +238,7 @@ int splatt_bench(
+ 
+   /* fill bench opts */
+   bench_opts opts;
++  opts.tmode = args.tmode;
+   opts.niters = args.niters;
+   opts.write = args.write;
+   opts.tile = args.tile;
+diff --git a/src/cmds/splatt_bin.c b/src/cmds/splatt_bin.c
+index 102d3c7..85b91a8 100644
+--- a/src/cmds/splatt_bin.c
++++ b/src/cmds/splatt_bin.c
+@@ -10,6 +10,10 @@
+ #include <mpi.h>
+ #endif
+ 
++#ifdef _OPENMP
++#include <omp.h>
++#endif
++
+ 
+ /******************************************************************************
+  * SPLATT GLOBAL INFO
+@@ -88,11 +92,21 @@ int main(
+   MPI_Comm_size(MPI_COMM_WORLD, &size);
+ #endif
+ 
++#ifdef _OPENMP
++  int *omp_var = (int *) malloc(1000 * omp_get_num_procs() * sizeof(int));
++  #pragma omp parallel for schedule(static)
++  for (int i=0; i < 1000 * omp_get_num_procs(); i++) {
++    omp_var[i] = omp_get_thread_num();
++  }
++  if (omp_var[1000 * omp_get_num_procs() - 1] == 0)
++      printf("Only one thread used. Consider using multiple threads.");
++  free(omp_var);
++#endif
+   srand(time(NULL) * (rank+1));
+ 
+   /* initialize timers */
+   init_timers();
+-  timer_start(&timers[TIMER_ALL]);
++  timer_start_splatt(&timers[TIMER_ALL]);
+ 
+   /* parse argv[0:1] */
+   cmd_struct args;
+@@ -107,7 +121,7 @@ int main(
+   MPI_Barrier(MPI_COMM_WORLD);
+ #endif
+ 
+-  timer_stop(&timers[TIMER_ALL]);
++  timer_stop_splatt(&timers[TIMER_ALL]);
+   if(rank == 0) {
+     report_times();
+     printf("****************************************************************\n");
+diff --git a/src/convert.c b/src/convert.c
+index 4703890..7cbd3e3 100644
+--- a/src/convert.c
++++ b/src/convert.c
+@@ -119,7 +119,7 @@ void tt_convert(
+   }
+   stats_tt(tt, ifname, STATS_BASIC, 0, NULL);
+ 
+-  timer_start(&timers[TIMER_CONVERT]);
++  timer_start_splatt(&timers[TIMER_CONVERT]);
+ 
+   switch(type) {
+   case CNV_IJK_GRAPH:
+@@ -145,7 +145,7 @@ void tt_convert(
+     exit(1);
+   }
+ 
+-  timer_stop(&timers[TIMER_CONVERT]);
++  timer_stop_splatt(&timers[TIMER_CONVERT]);
+   tt_free(tt);
+ }
+ 
+diff --git a/src/cpd.c b/src/cpd.c
+index 4daf547..6b3d58c 100644
+--- a/src/cpd.c
++++ b/src/cpd.c
+@@ -86,16 +86,16 @@ void splatt_free_kruskal(
+ static void p_reset_cpd_timers(
+   rank_info const * const rinfo)
+ {
+-  timer_reset(&timers[TIMER_ATA]);
++  timer_reset_splatt(&timers[TIMER_ATA]);
+ #ifdef SPLATT_USE_MPI
+-  timer_reset(&timers[TIMER_MPI]);
+-  timer_reset(&timers[TIMER_MPI_IDLE]);
+-  timer_reset(&timers[TIMER_MPI_COMM]);
+-  timer_reset(&timers[TIMER_MPI_ATA]);
+-  timer_reset(&timers[TIMER_MPI_REDUCE]);
+-  timer_reset(&timers[TIMER_MPI_NORM]);
+-  timer_reset(&timers[TIMER_MPI_UPDATE]);
+-  timer_reset(&timers[TIMER_MPI_FIT]);
++  timer_reset_splatt(&timers[TIMER_MPI]);
++  timer_reset_splatt(&timers[TIMER_MPI_IDLE]);
++  timer_reset_splatt(&timers[TIMER_MPI_COMM]);
++  timer_reset_splatt(&timers[TIMER_MPI_ATA]);
++  timer_reset_splatt(&timers[TIMER_MPI_REDUCE]);
++  timer_reset_splatt(&timers[TIMER_MPI_NORM]);
++  timer_reset_splatt(&timers[TIMER_MPI_UPDATE]);
++  timer_reset_splatt(&timers[TIMER_MPI_FIT]);
+   MPI_Barrier(rinfo->comm_3d);
+ #endif
+ }
+@@ -207,9 +207,9 @@ static val_t p_tt_kruskal_inner(
+   val_t inner = 0.;
+ 
+ #ifdef SPLATT_USE_MPI
+-  timer_start(&timers[TIMER_MPI_FIT]);
++  timer_start_splatt(&timers[TIMER_MPI_FIT]);
+   MPI_Allreduce(&myinner, &inner, 1, SPLATT_MPI_VAL, MPI_SUM, rinfo->comm_3d);
+-  timer_stop(&timers[TIMER_MPI_FIT]);
++  timer_stop_splatt(&timers[TIMER_MPI_FIT]);
+ #else
+   inner = myinner;
+ #endif
+@@ -244,7 +244,7 @@ static val_t p_calc_fit(
+   matrix_t const * const m1,
+   matrix_t ** aTa)
+ {
+-  timer_start(&timers[TIMER_FIT]);
++  timer_start_splatt(&timers[TIMER_FIT]);
+ 
+   /* First get norm of new model: lambda^T * (hada aTa) * lambda. */
+   val_t const norm_mats = p_kruskal_norm(nmodes, lambda, aTa);
+@@ -260,7 +260,7 @@ static val_t p_calc_fit(
+   if(residual > 0.) {
+     residual = sqrt(residual);
+   }
+-  timer_stop(&timers[TIMER_FIT]);
++  timer_stop_splatt(&timers[TIMER_FIT]);
+   return 1 - (residual / sqrt(ttnormsq));
+ }
+ 
+@@ -312,7 +312,7 @@ double cpd_als_iterate(
+   p_reset_cpd_timers(rinfo);
+   sp_timer_t itertime;
+   sp_timer_t modetime[MAX_NMODES];
+-  timer_start(&timers[TIMER_CPD]);
++  timer_start_splatt(&timers[TIMER_CPD]);
+ 
+   idx_t const niters = (idx_t) opts[SPLATT_OPTION_NITER];
+   for(idx_t it=0; it < niters; ++it) {
+@@ -323,9 +323,9 @@ double cpd_als_iterate(
+       m1->I = mats[m]->I;
+ 
+       /* M1 = X * (C o B) */
+-      timer_start(&timers[TIMER_MTTKRP]);
++      timer_start_splatt(&timers[TIMER_MTTKRP]);
+       mttkrp_csf(tensors, mats, m, thds, mttkrp_ws, opts);
+-      timer_stop(&timers[TIMER_MTTKRP]);
++      timer_stop_splatt(&timers[TIMER_MTTKRP]);
+ 
+ #if 0
+       /* M2 = (CtC .* BtB .* ...)^-1 */
+@@ -348,11 +348,11 @@ double cpd_als_iterate(
+ 
+       /* update A^T*A */
+       mat_aTa(mats[m], aTa[m], rinfo, thds, nthreads);
+-      timer_stop(&modetime[m]);
++      timer_stop_splatt(&modetime[m]);
+     } /* foreach mode */
+ 
+     fit = p_calc_fit(nmodes, rinfo, thds, ttnormsq, lambda, mats, m1, aTa);
+-    timer_stop(&itertime);
++    timer_stop_splatt(&itertime);
+ 
+     if(rinfo->rank == 0 &&
+         opts[SPLATT_OPTION_VERBOSITY] > SPLATT_VERBOSITY_NONE) {
+@@ -371,7 +371,7 @@ double cpd_als_iterate(
+     }
+     oldfit = fit;
+   }
+-  timer_stop(&timers[TIMER_CPD]);
++  timer_stop_splatt(&timers[TIMER_CPD]);
+ 
+   cpd_post_process(nfactors, nmodes, mats, lambda, thds, nthreads, rinfo);
+ 
+diff --git a/src/io.c b/src/io.c
+index 29ff38d..c322cc2 100644
+--- a/src/io.c
++++ b/src/io.c
+@@ -238,7 +238,7 @@ sptensor_t * tt_read_file(
+ 
+   sptensor_t * tt = NULL;
+ 
+-  timer_start(&timers[TIMER_IO]);
++  timer_start_splatt(&timers[TIMER_IO]);
+   switch(get_file_type(fname)) {
+     case SPLATT_FILE_TEXT_COORD:
+       tt = p_tt_read_file(fin);
+@@ -247,7 +247,7 @@ sptensor_t * tt_read_file(
+       tt = p_tt_read_binary_file(fin);
+       break;
+   }
+-  timer_stop(&timers[TIMER_IO]);
++  timer_stop_splatt(&timers[TIMER_IO]);
+   fclose(fin);
+   return tt;
+ }
+@@ -262,9 +262,9 @@ sptensor_t * tt_read_binary_file(
+     return NULL;
+   }
+ 
+-  timer_start(&timers[TIMER_IO]);
++  timer_start_splatt(&timers[TIMER_IO]);
+   sptensor_t * tt = p_tt_read_binary_file(fin);
+-  timer_stop(&timers[TIMER_IO]);
++  timer_stop_splatt(&timers[TIMER_IO]);
+   fclose(fin);
+   return tt;
+ }
+@@ -373,7 +373,7 @@ void tt_write_file(
+   sptensor_t const * const tt,
+   FILE * fout)
+ {
+-  timer_start(&timers[TIMER_IO]);
++  timer_start_splatt(&timers[TIMER_IO]);
+   for(idx_t n=0; n < tt->nnz; ++n) {
+     for(idx_t m=0; m < tt->nmodes; ++m) {
+       /* files are 1-indexed instead of 0 */
+@@ -381,7 +381,7 @@ void tt_write_file(
+     }
+     fprintf(fout, "%"SPLATT_PF_VAL"\n", tt->vals[n]);
+   }
+-  timer_stop(&timers[TIMER_IO]);
++  timer_stop_splatt(&timers[TIMER_IO]);
+ }
+ 
+ 
+@@ -411,7 +411,7 @@ void tt_write_binary_file(
+   sptensor_t const * const tt,
+   FILE * fout)
+ {
+-  timer_start(&timers[TIMER_IO]);
++  timer_start_splatt(&timers[TIMER_IO]);
+ 
+   bin_header header;
+   p_write_tt_binary_header(fout, tt, &header);
+@@ -470,7 +470,7 @@ void tt_write_binary_file(
+     abort();
+   }
+ 
+-  timer_stop(&timers[TIMER_IO]);
++  timer_stop_splatt(&timers[TIMER_IO]);
+ }
+ 
+ 
+@@ -580,7 +580,7 @@ void hgraph_write_file(
+   hgraph_t const * const hg,
+   FILE * fout)
+ {
+-  timer_start(&timers[TIMER_IO]);
++  timer_start_splatt(&timers[TIMER_IO]);
+   /* print header */
+   fprintf(fout, "%"SPLATT_PF_IDX" %"SPLATT_PF_IDX, hg->nhedges, hg->nvtxs);
+   if(hg->vwts != NULL) {
+@@ -611,7 +611,7 @@ void hgraph_write_file(
+       fprintf(fout, "%"SPLATT_PF_IDX"\n", hg->vwts[v]);
+     }
+   }
+-  timer_stop(&timers[TIMER_IO]);
++  timer_stop_splatt(&timers[TIMER_IO]);
+ }
+ 
+ 
+@@ -620,7 +620,7 @@ void graph_write_file(
+     splatt_graph const * const graph,
+     FILE * fout)
+ {
+-  timer_start(&timers[TIMER_IO]);
++  timer_start_splatt(&timers[TIMER_IO]);
+   /* print header */
+   fprintf(fout, "%"SPLATT_PF_IDX" %"SPLATT_PF_IDX" 0%d%d", graph->nvtxs,
+       graph->nedges/2, graph->vwgts != NULL, graph->ewgts != NULL);
+@@ -649,7 +649,7 @@ void graph_write_file(
+     fprintf(fout, "\n");
+   }
+ 
+-  timer_stop(&timers[TIMER_IO]);
++  timer_stop_splatt(&timers[TIMER_IO]);
+ }
+ 
+ 
+@@ -678,7 +678,7 @@ void spmat_write_file(
+   spmatrix_t const * const mat,
+   FILE * fout)
+ {
+-  timer_start(&timers[TIMER_IO]);
++  timer_start_splatt(&timers[TIMER_IO]);
+   /* write CSR matrix */
+   for(idx_t i=0; i < mat->I; ++i) {
+     for(idx_t j=mat->rowptr[i]; j < mat->rowptr[i+1]; ++j) {
+@@ -686,7 +686,7 @@ void spmat_write_file(
+     }
+     fprintf(fout, "\n");
+   }
+-  timer_stop(&timers[TIMER_IO]);
++  timer_stop_splatt(&timers[TIMER_IO]);
+ }
+ 
+ void mat_write(
+@@ -714,7 +714,7 @@ void mat_write_file(
+   matrix_t const * const mat,
+   FILE * fout)
+ {
+-  timer_start(&timers[TIMER_IO]);
++  timer_start_splatt(&timers[TIMER_IO]);
+   idx_t const I = mat->I;
+   idx_t const J = mat->J;
+   val_t const * const vals = mat->vals;
+@@ -734,7 +734,7 @@ void mat_write_file(
+       fprintf(fout, "\n");
+     }
+   }
+-  timer_stop(&timers[TIMER_IO]);
++  timer_stop_splatt(&timers[TIMER_IO]);
+ }
+ 
+ 
+@@ -765,13 +765,13 @@ void vec_write_file(
+   idx_t const len,
+   FILE * fout)
+ {
+-  timer_start(&timers[TIMER_IO]);
++  timer_start_splatt(&timers[TIMER_IO]);
+ 
+   for(idx_t i=0; i < len; ++i) {
+     fprintf(fout, "%le\n", vec[i]);
+   }
+ 
+-  timer_stop(&timers[TIMER_IO]);
++  timer_stop_splatt(&timers[TIMER_IO]);
+ }
+ 
+ 
+diff --git a/src/matrix.c b/src/matrix.c
+index 3c5df98..f9fdf05 100644
+--- a/src/matrix.c
++++ b/src/matrix.c
+@@ -116,11 +116,11 @@ static void p_mat_2norm(
+     {
+ #ifdef SPLATT_USE_MPI
+       /* now do an MPI reduction to get the global lambda */
+-      timer_start(&timers[TIMER_MPI_NORM]);
+-      timer_start(&timers[TIMER_MPI_COMM]);
++      timer_start_splatt(&timers[TIMER_MPI_NORM]);
++      timer_start_splatt(&timers[TIMER_MPI_COMM]);
+       MPI_Allreduce(mylambda, lambda, J, SPLATT_MPI_VAL, MPI_SUM, rinfo->comm_3d);
+-      timer_stop(&timers[TIMER_MPI_COMM]);
+-      timer_stop(&timers[TIMER_MPI_NORM]);
++      timer_stop_splatt(&timers[TIMER_MPI_COMM]);
++      timer_stop_splatt(&timers[TIMER_MPI_NORM]);
+ #else
+       memcpy(lambda, mylambda, J * sizeof(val_t));
+ #endif
+@@ -176,11 +176,11 @@ static void p_mat_maxnorm(
+     {
+ #ifdef SPLATT_USE_MPI
+       /* now do an MPI reduction to get the global lambda */
+-      timer_start(&timers[TIMER_MPI_NORM]);
+-      timer_start(&timers[TIMER_MPI_COMM]);
++      timer_start_splatt(&timers[TIMER_MPI_NORM]);
++      timer_start_splatt(&timers[TIMER_MPI_COMM]);
+       MPI_Allreduce(mylambda, lambda, J, SPLATT_MPI_VAL, MPI_MAX, rinfo->comm_3d);
+-      timer_stop(&timers[TIMER_MPI_COMM]);
+-      timer_stop(&timers[TIMER_MPI_NORM]);
++      timer_stop_splatt(&timers[TIMER_MPI_COMM]);
++      timer_stop_splatt(&timers[TIMER_MPI_NORM]);
+ #else
+       memcpy(lambda, mylambda, J * sizeof(val_t));
+ #endif
+@@ -418,7 +418,7 @@ void mat_aTa(
+   thd_info * const thds,
+   idx_t const nthreads)
+ {
+-  timer_start(&timers[TIMER_ATA]);
++  timer_start_splatt(&timers[TIMER_ATA]);
+   /* check matrix dimensions */
+   assert(ret->I == ret->J);
+   assert(ret->I == A->J);
+@@ -443,15 +443,15 @@ void mat_aTa(
+       &ldc);
+ 
+ #ifdef SPLATT_USE_MPI
+-  timer_start(&timers[TIMER_MPI_ATA]);
+-  timer_start(&timers[TIMER_MPI_COMM]);
++  timer_start_splatt(&timers[TIMER_MPI_ATA]);
++  timer_start_splatt(&timers[TIMER_MPI_COMM]);
+   MPI_Allreduce(MPI_IN_PLACE, ret->vals, F * F, SPLATT_MPI_VAL, MPI_SUM,
+       rinfo->comm_3d);
+-  timer_stop(&timers[TIMER_MPI_COMM]);
+-  timer_stop(&timers[TIMER_MPI_ATA]);
++  timer_stop_splatt(&timers[TIMER_MPI_COMM]);
++  timer_stop_splatt(&timers[TIMER_MPI_ATA]);
+ #endif
+ 
+-  timer_stop(&timers[TIMER_ATA]);
++  timer_stop_splatt(&timers[TIMER_ATA]);
+ }
+ 
+ void mat_matmul(
+@@ -459,7 +459,7 @@ void mat_matmul(
+   matrix_t const * const B,
+   matrix_t  * const C)
+ {
+-  timer_start(&timers[TIMER_MATMUL]);
++  timer_start_splatt(&timers[TIMER_MATMUL]);
+   /* check dimensions */
+   assert(A->J == B->I);
+   assert(C->I * C->J <= A->I * B->J);
+@@ -495,7 +495,7 @@ void mat_matmul(
+     }
+   }
+ 
+-  timer_stop(&timers[TIMER_MATMUL]);
++  timer_stop_splatt(&timers[TIMER_MATMUL]);
+ }
+ 
+ void mat_normalize(
+@@ -506,7 +506,7 @@ void mat_normalize(
+   thd_info * const thds,
+   idx_t const nthreads)
+ {
+-  timer_start(&timers[TIMER_MATNORM]);
++  timer_start_splatt(&timers[TIMER_MATNORM]);
+ 
+   splatt_omp_set_num_threads(nthreads);
+ 
+@@ -521,7 +521,7 @@ void mat_normalize(
+     fprintf(stderr, "SPLATT: mat_normalize supports 2 and MAX only.\n");
+     abort();
+   }
+-  timer_stop(&timers[TIMER_MATNORM]);
++  timer_stop_splatt(&timers[TIMER_MATNORM]);
+ }
+ 
+ 
+@@ -533,7 +533,7 @@ void mat_solve_normals(
+   matrix_t * rhs,
+   val_t const reg)
+ {
+-  timer_start(&timers[TIMER_INV]);
++  timer_start_splatt(&timers[TIMER_INV]);
+ 
+   /* nfactors */
+   splatt_blas_int N = aTa[0]->J;
+@@ -602,7 +602,7 @@ void mat_solve_normals(
+     splatt_free(work);
+   }
+ 
+-  timer_stop(&timers[TIMER_INV]);
++  timer_stop_splatt(&timers[TIMER_INV]);
+ }
+ 
+ 
+@@ -613,7 +613,7 @@ void calc_gram_inv(
+   idx_t const nmodes,
+   matrix_t ** aTa)
+ {
+-  timer_start(&timers[TIMER_INV]);
++  timer_start_splatt(&timers[TIMER_INV]);
+ 
+   idx_t const rank = aTa[0]->J;
+   val_t * const restrict av = aTa[MAX_NMODES]->vals;
+@@ -632,7 +632,7 @@ void calc_gram_inv(
+ 
+   /* M2 = M2^-1 */
+   mat_syminv(aTa[MAX_NMODES]);
+-  timer_stop(&timers[TIMER_INV]);
++  timer_stop_splatt(&timers[TIMER_INV]);
+ }
+ 
+ 
+diff --git a/src/mpi/mpi_cpd.c b/src/mpi/mpi_cpd.c
+index 9c5a3bc..d331382 100644
+--- a/src/mpi/mpi_cpd.c
++++ b/src/mpi/mpi_cpd.c
+@@ -20,16 +20,16 @@
+ static void p_reset_cpd_timers(
+   rank_info const * const rinfo)
+ {
+-  timer_reset(&timers[TIMER_ATA]);
++  timer_reset_splatt(&timers[TIMER_ATA]);
+ #ifdef SPLATT_USE_MPI
+-  timer_reset(&timers[TIMER_MPI]);
+-  timer_reset(&timers[TIMER_MPI_IDLE]);
+-  timer_reset(&timers[TIMER_MPI_COMM]);
+-  timer_reset(&timers[TIMER_MPI_ATA]);
+-  timer_reset(&timers[TIMER_MPI_REDUCE]);
+-  timer_reset(&timers[TIMER_MPI_NORM]);
+-  timer_reset(&timers[TIMER_MPI_UPDATE]);
+-  timer_reset(&timers[TIMER_MPI_FIT]);
++  timer_reset_splatt(&timers[TIMER_MPI]);
++  timer_reset_splatt(&timers[TIMER_MPI_IDLE]);
++  timer_reset_splatt(&timers[TIMER_MPI_COMM]);
++  timer_reset_splatt(&timers[TIMER_MPI_ATA]);
++  timer_reset_splatt(&timers[TIMER_MPI_REDUCE]);
++  timer_reset_splatt(&timers[TIMER_MPI_NORM]);
++  timer_reset_splatt(&timers[TIMER_MPI_UPDATE]);
++  timer_reset_splatt(&timers[TIMER_MPI_FIT]);
+   MPI_Barrier(rinfo->comm_3d);
+ #endif
+ }
+@@ -90,9 +90,9 @@ static val_t p_tt_kruskal_inner(
+   val_t inner = 0.;
+ 
+ #ifdef SPLATT_USE_MPI
+-  timer_start(&timers[TIMER_MPI_FIT]);
++  timer_start_splatt(&timers[TIMER_MPI_FIT]);
+   MPI_Allreduce(&myinner, &inner, 1, SPLATT_MPI_VAL, MPI_SUM, rinfo->comm_3d);
+-  timer_stop(&timers[TIMER_MPI_FIT]);
++  timer_stop_splatt(&timers[TIMER_MPI_FIT]);
+ #else
+   inner = myinner;
+ #endif
+@@ -177,7 +177,7 @@ static val_t p_calc_fit(
+   matrix_t const * const m1,
+   matrix_t ** aTa)
+ {
+-  timer_start(&timers[TIMER_FIT]);
++  timer_start_splatt(&timers[TIMER_FIT]);
+ 
+   /* First get norm of new model: lambda^T * (hada aTa) * lambda. */
+   val_t const norm_mats = p_kruskal_norm(nmodes, lambda, aTa);
+@@ -193,7 +193,7 @@ static val_t p_calc_fit(
+   if(residual > 0.) {
+     residual = sqrt(residual);
+   }
+-  timer_stop(&timers[TIMER_FIT]);
++  timer_stop_splatt(&timers[TIMER_FIT]);
+   return 1 - (residual / sqrt(ttnormsq));
+ }
+ 
+@@ -278,12 +278,12 @@ static void p_reduce_rows_all2all(
+   int const * const restrict nbr2globs_disp = rinfo->nbr2globs_disp[m];
+   int const * const restrict nbr2local_disp = rinfo->local2nbr_disp[m];
+ 
+-  timer_start(&timers[TIMER_MPI_COMM]);
++  timer_start_splatt(&timers[TIMER_MPI_COMM]);
+   /* exchange rows */
+   MPI_Alltoallv(local2nbr_buf, nbr2local_ptr, nbr2local_disp, SPLATT_MPI_VAL,
+                 nbr2globs_buf, nbr2globs_ptr, nbr2globs_disp, SPLATT_MPI_VAL,
+                 rinfo->layer_comm[m]);
+-  timer_stop(&timers[TIMER_MPI_COMM]);
++  timer_stop_splatt(&timers[TIMER_MPI_COMM]);
+ 
+   int const lrank = rinfo->layer_rank[m];
+   int const lsize = rinfo->layer_size[m];
+@@ -349,10 +349,10 @@ static void p_reduce_rows_point2point(
+     }
+ 
+     /* do the actual communication */
+-    timer_start(&timers[TIMER_MPI_COMM]);
++    timer_start_splatt(&timers[TIMER_MPI_COMM]);
+     MPI_Irecv(&(nbr2globs_buf[disp*nfactors]), nrecvs*nfactors, SPLATT_MPI_VAL,
+         porig, 0, rinfo->layer_comm[m], rinfo->recv_reqs + porig);
+-    timer_stop(&timers[TIMER_MPI_COMM]);
++    timer_stop_splatt(&timers[TIMER_MPI_COMM]);
+   }
+ 
+ 
+@@ -381,10 +381,10 @@ static void p_reduce_rows_point2point(
+       /* do the actual communication */
+       #pragma omp master
+       {
+-        timer_start(&timers[TIMER_MPI_COMM]);
++        timer_start_splatt(&timers[TIMER_MPI_COMM]);
+         MPI_Isend(&(local2nbr_buf[disp*nfactors]), nsends*nfactors, SPLATT_MPI_VAL,
+             pdest, 0, rinfo->layer_comm[m], rinfo->send_reqs + pdest);
+-        timer_stop(&timers[TIMER_MPI_COMM]);
++        timer_stop_splatt(&timers[TIMER_MPI_COMM]);
+       }
+     } /* end sends */
+ 
+@@ -402,9 +402,9 @@ static void p_reduce_rows_point2point(
+       /* Wait for receive to complete */
+       #pragma omp master
+       {
+-        timer_start(&timers[TIMER_MPI_COMM]);
++        timer_start_splatt(&timers[TIMER_MPI_COMM]);
+         MPI_Wait(rinfo->recv_reqs + porig, MPI_STATUS_IGNORE);
+-        timer_stop(&timers[TIMER_MPI_COMM]);
++        timer_stop_splatt(&timers[TIMER_MPI_COMM]);
+       }
+ 
+       /* wait until recv is done */
+@@ -471,10 +471,10 @@ static void p_update_rows_point2point(
+     }
+ 
+     /* do the actual communication */
+-    timer_start(&timers[TIMER_MPI_COMM]);
++    timer_start_splatt(&timers[TIMER_MPI_COMM]);
+     MPI_Irecv(&(nbr2local_buf[disp*nfactors]), nrecvs*nfactors, SPLATT_MPI_VAL,
+         porig, 0, rinfo->layer_comm[m], rinfo->recv_reqs + porig);
+-    timer_stop(&timers[TIMER_MPI_COMM]);
++    timer_stop_splatt(&timers[TIMER_MPI_COMM]);
+   }
+ 
+ 
+@@ -504,10 +504,10 @@ static void p_update_rows_point2point(
+       /* do the actual communication */
+       #pragma omp master
+       {
+-        timer_start(&timers[TIMER_MPI_COMM]);
++        timer_start_splatt(&timers[TIMER_MPI_COMM]);
+         MPI_Isend(&(nbr2globs_buf[disp*nfactors]), nsends*nfactors, SPLATT_MPI_VAL,
+             pdest, 0, rinfo->layer_comm[m], &(rinfo->req));
+-        timer_stop(&timers[TIMER_MPI_COMM]);
++        timer_stop_splatt(&timers[TIMER_MPI_COMM]);
+       }
+     } /* end sends */
+ 
+@@ -525,9 +525,9 @@ static void p_update_rows_point2point(
+       /* wait for the actual communication */
+       #pragma omp master
+       {
+-        timer_start(&timers[TIMER_MPI_COMM]);
++        timer_start_splatt(&timers[TIMER_MPI_COMM]);
+         MPI_Wait(rinfo->recv_reqs + porig, MPI_STATUS_IGNORE);
+-        timer_stop(&timers[TIMER_MPI_COMM]);
++        timer_stop_splatt(&timers[TIMER_MPI_COMM]);
+       }
+ 
+       /* wait until recv is done */
+@@ -597,11 +597,11 @@ static void p_update_rows_all2all(
+       int const * const restrict nbr2local_disp = rinfo->local2nbr_disp[m];
+ 
+       /* exchange rows */
+-      timer_start(&timers[TIMER_MPI_COMM]);
++      timer_start_splatt(&timers[TIMER_MPI_COMM]);
+       MPI_Alltoallv(nbr2globs_buf, nbr2globs_ptr, nbr2globs_disp, SPLATT_MPI_VAL,
+                     nbr2local_buf, nbr2local_ptr, nbr2local_disp, SPLATT_MPI_VAL,
+                     rinfo->layer_comm[m]);
+-      timer_stop(&timers[TIMER_MPI_COMM]);
++      timer_stop_splatt(&timers[TIMER_MPI_COMM]);
+     }
+ 
+     /* wait for communication to complete */
+@@ -696,7 +696,7 @@ double mpi_cpd_als_iterate(
+   p_reset_cpd_timers(rinfo);
+   sp_timer_t itertime;
+   sp_timer_t modetime[MAX_NMODES];
+-  timer_start(&timers[TIMER_CPD]);
++  timer_start_splatt(&timers[TIMER_CPD]);
+ 
+   idx_t const niters = (idx_t) opts[SPLATT_OPTION_NITER];
+   for(idx_t it=0; it < niters; ++it) {
+@@ -706,9 +706,9 @@ double mpi_cpd_als_iterate(
+       mats[MAX_NMODES]->I = tensors[0].dims[m];
+ 
+       /* M1 = X * (C o B) */
+-      timer_start(&timers[TIMER_MTTKRP]);
++      timer_start_splatt(&timers[TIMER_MTTKRP]);
+       mttkrp_csf(tensors, mats, m, thds, mttkrp_ws, opts);
+-      timer_stop(&timers[TIMER_MTTKRP]);
++      timer_stop_splatt(&timers[TIMER_MTTKRP]);
+ 
+       m1->I = globmats[m]->I;
+       m1ptr->I = globmats[m]->I;
+@@ -744,11 +744,11 @@ double mpi_cpd_als_iterate(
+ 
+       /* update A^T*A */
+       mat_aTa(globmats[m], aTa[m], rinfo, thds, nthreads);
+-      timer_stop(&modetime[m]);
++      timer_stop_splatt(&modetime[m]);
+     } /* foreach mode */
+ 
+     fit = p_calc_fit(nmodes, rinfo, thds, ttnormsq, lambda, globmats, m1, aTa);
+-    timer_stop(&itertime);
++    timer_stop_splatt(&itertime);
+ 
+     if(rinfo->rank == 0 &&
+         opts[SPLATT_OPTION_VERBOSITY] > SPLATT_VERBOSITY_NONE) {
+@@ -766,7 +766,7 @@ double mpi_cpd_als_iterate(
+     }
+     oldfit = fit;
+   }
+-  timer_stop(&timers[TIMER_CPD]);
++  timer_stop_splatt(&timers[TIMER_CPD]);
+ 
+   if(rinfo->rank == 0 &&
+       opts[SPLATT_OPTION_VERBOSITY] > SPLATT_VERBOSITY_NONE) {
+@@ -815,7 +815,7 @@ void mpi_update_rows(
+   idx_t const mode,
+   splatt_comm_type const which)
+ {
+-  timer_start(&timers[TIMER_MPI_UPDATE]);
++  timer_start_splatt(&timers[TIMER_MPI_UPDATE]);
+ 
+   switch(which) {
+   case SPLATT_COMM_POINT2POINT:
+@@ -831,7 +831,7 @@ void mpi_update_rows(
+ 
+   /* ensure the local matrix is up to date too */
+   p_flush_glob_to_local(indmap, localmat, globalmat, rinfo, nfactors, mode);
+-  timer_stop(&timers[TIMER_MPI_UPDATE]);
++  timer_stop_splatt(&timers[TIMER_MPI_UPDATE]);
+ }
+ 
+ 
+@@ -845,7 +845,7 @@ void mpi_reduce_rows(
+   idx_t const mode,
+   splatt_comm_type const which)
+ {
+-  timer_start(&timers[TIMER_MPI_REDUCE]);
++  timer_start_splatt(&timers[TIMER_MPI_REDUCE]);
+ 
+   switch(which) {
+   case SPLATT_COMM_POINT2POINT:
+@@ -858,7 +858,7 @@ void mpi_reduce_rows(
+         rinfo, nfactors, mode);
+     break;
+   }
+-  timer_stop(&timers[TIMER_MPI_REDUCE]);
++  timer_stop_splatt(&timers[TIMER_MPI_REDUCE]);
+ }
+ 
+ 
+@@ -870,7 +870,7 @@ void mpi_add_my_partials(
+   idx_t const nfactors,
+   idx_t const mode)
+ {
+-  timer_start(&timers[TIMER_MPI_PARTIALS]);
++  timer_start_splatt(&timers[TIMER_MPI_PARTIALS]);
+   idx_t const m = mode;
+ 
+   idx_t const mat_start = rinfo->mat_start[m];
+@@ -886,7 +886,7 @@ void mpi_add_my_partials(
+   par_memcpy(globmat->vals + (goffset * nfactors),
+          localmat->vals + (start * nfactors),
+          nowned * nfactors * sizeof(val_t));
+-  timer_stop(&timers[TIMER_MPI_PARTIALS]);
++  timer_stop_splatt(&timers[TIMER_MPI_PARTIALS]);
+ }
+ 
+ 
+diff --git a/src/mpi/mpi_io.c b/src/mpi/mpi_io.c
+index 56272e3..8d50938 100644
+--- a/src/mpi/mpi_io.c
++++ b/src/mpi/mpi_io.c
+@@ -758,7 +758,7 @@ sptensor_t * mpi_tt_read(
+   char const * const pfname,
+   rank_info * const rinfo)
+ {
+-  timer_start(&timers[TIMER_IO]);
++  timer_start_splatt(&timers[TIMER_IO]);
+ 
+   /* first just make sure it exists */
+   FILE * fin;
+@@ -839,7 +839,7 @@ sptensor_t * mpi_tt_read(
+   }
+ 
+   tt_free(ttbuf);
+-  timer_stop(&timers[TIMER_IO]);
++  timer_stop_splatt(&timers[TIMER_IO]);
+   return tt;
+ }
+ 
+diff --git a/src/mttkrp.c b/src/mttkrp.c
+index e6770a3..ea0bd2a 100644
+--- a/src/mttkrp.c
++++ b/src/mttkrp.c
+@@ -81,7 +81,7 @@ static void p_reduce_privatized(
+     }
+   }
+ 
+-  timer_stop(&reduction_timer);
++  timer_stop_splatt(&reduction_timer);
+   #pragma omp master
+   ws->reduction_time = reduction_timer.seconds;
+ }
+@@ -124,7 +124,7 @@ static void p_schedule_tiles(
+   #pragma omp parallel
+   {
+     int const tid = splatt_omp_get_thread_num();
+-    timer_start(&thds[tid].ttime);
++    timer_start_splatt(&thds[tid].ttime);
+     idx_t const * const tile_partition = ws->tile_partition[csf_id];
+     idx_t const * const tree_partition = ws->tree_partition[csf_id];
+ 
+@@ -193,7 +193,7 @@ static void p_schedule_tiles(
+       assert(tree_partition != NULL);
+       atomic_func(csf, 0, mats_priv, mode, thds, tree_partition);
+     }
+-    timer_stop(&thds[tid].ttime);
++    timer_stop_splatt(&thds[tid].ttime);
+ 
+ 
+     /* If we used privatization, perform a reduction. */
+@@ -1401,7 +1401,7 @@ void mttkrp_splatt(
+   {
+     int const tid = splatt_omp_get_thread_num();
+     val_t * const restrict accumF = (val_t *) thds[tid].scratch[0];
+-    timer_start(&thds[tid].ttime);
++    timer_start_splatt(&thds[tid].ttime);
+ 
+     #pragma omp for schedule(dynamic, 16) nowait
+     for(idx_t s=0; s < nslices; ++s) {
+@@ -1434,7 +1434,7 @@ void mttkrp_splatt(
+       }
+     }
+ 
+-    timer_stop(&thds[tid].ttime);
++    timer_stop_splatt(&thds[tid].ttime);
+   } /* end parallel region */
+ }
+ 
+@@ -1470,7 +1470,7 @@ void mttkrp_splatt_sync_tiled(
+   {
+     int const tid = splatt_omp_get_thread_num();
+     val_t * const restrict accumF = (val_t *) thds[tid].scratch[0];
+-    timer_start(&thds[tid].ttime);
++    timer_start_splatt(&thds[tid].ttime);
+ 
+     #pragma omp for schedule(dynamic, 1) nowait
+     for(idx_t s=0; s < nslabs; ++s) {
+@@ -1502,7 +1502,7 @@ void mttkrp_splatt_sync_tiled(
+       }
+     }
+ 
+-    timer_stop(&thds[tid].ttime);
++    timer_stop_splatt(&thds[tid].ttime);
+   } /* end parallel region */
+ }
+ 
+@@ -1540,7 +1540,7 @@ void mttkrp_splatt_coop_tiled(
+     int const tid = splatt_omp_get_thread_num();
+     val_t * const restrict accumF = (val_t *) thds[tid].scratch[0];
+     val_t * const localm = (val_t *) thds[tid].scratch[1];
+-    timer_start(&thds[tid].ttime);
++    timer_start_splatt(&thds[tid].ttime);
+ 
+     /* foreach slab */
+     for(idx_t s=0; s < nslabs; ++s) {
+@@ -1592,7 +1592,7 @@ void mttkrp_splatt_coop_tiled(
+       }
+ 
+     } /* end foreach slab */
+-    timer_stop(&thds[tid].ttime);
++    timer_stop_splatt(&thds[tid].ttime);
+   } /* end omp parallel */
+ }
+ 
+diff --git a/src/reorder.c b/src/reorder.c
+index 839489c..34d04c6 100644
+--- a/src/reorder.c
++++ b/src/reorder.c
+@@ -274,7 +274,7 @@ permutation_t * tt_perm(
+   idx_t const mode,
+   char const * const pfile)
+ {
+-  timer_start(&timers[TIMER_REORDER]);
++  timer_start_splatt(&timers[TIMER_REORDER]);
+ 
+   if(type != PERM_RAND && pfile == NULL) {
+     fprintf(stderr, "SPLATT: permutation file must be supplied for now.\n");
+@@ -310,7 +310,7 @@ permutation_t * tt_perm(
+   }
+ 
+   free(parts);
+-  timer_stop(&timers[TIMER_REORDER]);
++  timer_stop_splatt(&timers[TIMER_REORDER]);
+   return perm;
+ }
+ 
+@@ -559,7 +559,7 @@ matrix_t * perm_matrix(
+   idx_t const * const perm,
+   matrix_t * retmat)
+ {
+-  timer_start(&timers[TIMER_REORDER]);
++  timer_start_splatt(&timers[TIMER_REORDER]);
+   idx_t const I = mat->I;
+   idx_t const J = mat->J;
+ 
+@@ -584,7 +584,7 @@ matrix_t * perm_matrix(
+     }
+   }
+ 
+-  timer_stop(&timers[TIMER_REORDER]);
++  timer_stop_splatt(&timers[TIMER_REORDER]);
+   return retmat;
+ }
+ 
+diff --git a/src/sort.c b/src/sort.c
+index f596bbf..d49c8f9 100644
+--- a/src/sort.c
++++ b/src/sort.c
+@@ -936,7 +936,7 @@ void tt_sort_range(
+     cmplt = dim_perm;
+   }
+ 
+-  timer_start(&timers[TIMER_SORT]);
++  timer_start_splatt(&timers[TIMER_SORT]);
+   if(start == 0 && end == tt->nnz) {
+     p_counting_sort_hybrid(tt, cmplt);
+ 
+@@ -957,7 +957,7 @@ void tt_sort_range(
+   if(dim_perm == NULL) {
+     free(cmplt);
+   }
+-  timer_stop(&timers[TIMER_SORT]);
++  timer_stop_splatt(&timers[TIMER_SORT]);
+ }
+ 
+ 
+@@ -965,7 +965,7 @@ void insertion_sort(
+   idx_t * const a,
+   idx_t const n)
+ {
+-  timer_start(&timers[TIMER_SORT]);
++  timer_start_splatt(&timers[TIMER_SORT]);
+   for(size_t i=1; i < n; ++i) {
+     idx_t b = a[i];
+     size_t j = i;
+@@ -975,7 +975,7 @@ void insertion_sort(
+     memmove(a+(j+1), a+j, sizeof(*a)*(i-j));
+     a[j] = b;
+   }
+-  timer_stop(&timers[TIMER_SORT]);
++  timer_stop_splatt(&timers[TIMER_SORT]);
+ }
+ 
+ 
+@@ -983,9 +983,9 @@ void quicksort(
+   idx_t * const a,
+   idx_t const n)
+ {
+-  timer_start(&timers[TIMER_SORT]);
++  timer_start_splatt(&timers[TIMER_SORT]);
+   p_quicksort(a,n);
+-  timer_stop(&timers[TIMER_SORT]);
++  timer_stop_splatt(&timers[TIMER_SORT]);
+ }
+ 
+ 
+@@ -995,7 +995,7 @@ void insertion_sort_perm(
+   idx_t * const restrict perm,
+   idx_t const n)
+ {
+-  timer_start(&timers[TIMER_SORT]);
++  timer_start_splatt(&timers[TIMER_SORT]);
+   for(size_t i=1; i < n; ++i) {
+     idx_t b = a[i];
+     idx_t pb = perm[i];
+@@ -1010,7 +1010,7 @@ void insertion_sort_perm(
+     memmove(perm+(j+1), perm+j, sizeof(*perm)*(i-j));
+     perm[j] = pb;
+   }
+-  timer_stop(&timers[TIMER_SORT]);
++  timer_stop_splatt(&timers[TIMER_SORT]);
+ }
+ 
+ 
+@@ -1019,14 +1019,14 @@ void quicksort_perm(
+   idx_t * const restrict perm,
+   idx_t const n)
+ {
+-  timer_start(&timers[TIMER_SORT]);
++  timer_start_splatt(&timers[TIMER_SORT]);
+   /* initialize permutation */
+   for(idx_t i=0; i < n; ++i) {
+     perm[i] = i;
+   }
+ 
+   p_quicksort_perm(a, perm, n);
+-  timer_stop(&timers[TIMER_SORT]);
++  timer_stop_splatt(&timers[TIMER_SORT]);
+ }
+ 
+ 
+diff --git a/src/thd_info.c b/src/thd_info.c
+index e6c06f4..630525f 100644
+--- a/src/thd_info.c
++++ b/src/thd_info.c
+@@ -159,7 +159,7 @@ thd_info * thd_init(
+   thd_info * thds = (thd_info *) splatt_malloc(nthreads * sizeof(thd_info));
+ 
+   for(idx_t t=0; t < nthreads; ++t) {
+-    timer_reset(&thds[t].ttime);
++    timer_reset_splatt(&thds[t].ttime);
+     thds[t].nscratch = nscratch;
+     thds[t].scratch = (void **) splatt_malloc(nscratch * sizeof(void*));
+   }
+@@ -212,7 +212,7 @@ void thd_reset(
+   idx_t const nthreads)
+ {
+   for(idx_t t=0; t < nthreads; ++t) {
+-    timer_reset(&thds[t].ttime);
++    timer_reset_splatt(&thds[t].ttime);
+   }
+ }
+ 
+diff --git a/src/thread_partition.c b/src/thread_partition.c
+index f26ef45..5899d09 100644
+--- a/src/thread_partition.c
++++ b/src/thread_partition.c
+@@ -159,7 +159,7 @@ idx_t * partition_weighted(
+     idx_t const nparts,
+     idx_t * const bottleneck)
+ {
+-  timer_start(&timers[TIMER_PART]);
++  timer_start_splatt(&timers[TIMER_PART]);
+   prefix_sum_inc(weights, nitems);
+ 
+   idx_t * parts = splatt_malloc((nparts+1) * sizeof(*parts));
+@@ -190,7 +190,7 @@ idx_t * partition_weighted(
+ 
+   *bottleneck = bneck;
+ 
+-  timer_stop(&timers[TIMER_PART]);
++  timer_stop_splatt(&timers[TIMER_PART]);
+   return parts;
+ }
+ 
+@@ -199,7 +199,7 @@ idx_t * partition_simple(
+     idx_t const nitems,
+     idx_t const nparts)
+ {
+-  timer_start(&timers[TIMER_PART]);
++  timer_start_splatt(&timers[TIMER_PART]);
+ 
+   idx_t * parts = splatt_malloc((nparts+1) * sizeof(*parts));
+ 
+@@ -210,7 +210,7 @@ idx_t * partition_simple(
+   }
+   parts[nparts] = nitems;
+ 
+-  timer_stop(&timers[TIMER_PART]);
++  timer_stop_splatt(&timers[TIMER_PART]);
+   return parts;
+ }
+ 
+diff --git a/src/tile.c b/src/tile.c
+index ee871b3..1bf104e 100644
+--- a/src/tile.c
++++ b/src/tile.c
+@@ -216,7 +216,7 @@ void tt_tile(
+   sptensor_t * const tt,
+   idx_t * dim_perm)
+ {
+-  timer_start(&timers[TIMER_TILE]);
++  timer_start_splatt(&timers[TIMER_TILE]);
+   idx_t const nslices = tt->dims[dim_perm[0]];
+   idx_t const nslabs = (nslices / TILE_SIZES[0]) +
+     (nslices % TILE_SIZES[0] != 0);
+@@ -255,7 +255,7 @@ void tt_tile(
+ 
+   tt_free(tt_buf);
+   free(slabptr);
+-  timer_stop(&timers[TIMER_TILE]);
++  timer_stop_splatt(&timers[TIMER_TILE]);
+ }
+ 
+ 
+@@ -263,7 +263,7 @@ idx_t * tt_densetile(
+   sptensor_t * const tt,
+   idx_t const * const tile_dims)
+ {
+-  timer_start(&timers[TIMER_TILE]);
++  timer_start_splatt(&timers[TIMER_TILE]);
+ 
+   idx_t const nmodes = tt->nmodes;
+ 
+@@ -389,7 +389,7 @@ idx_t * tt_densetile(
+   splatt_free(tcounts_thread);
+   splatt_free(thread_parts);
+ 
+-  timer_stop(&timers[TIMER_TILE]);
++  timer_stop_splatt(&timers[TIMER_TILE]);
+   return tcounts_global;
+ }
+ 
+diff --git a/src/timer.c b/src/timer.c
+index bc363f0..376eb83 100644
+--- a/src/timer.c
++++ b/src/timer.c
+@@ -60,7 +60,7 @@ void init_timers(void)
+ {
+   timer_lvl = TIMER_LVL1;
+   for(int t=0; t < TIMER_NTIMERS; ++t) {
+-    timer_reset(&timers[t]);
++    timer_reset_splatt(&timers[t]);
+   }
+ }
+ 
+diff --git a/src/timer.h b/src/timer.h
+index cbb5bc0..7eb2221 100644
+--- a/src/timer.h
++++ b/src/timer.h
+@@ -90,7 +90,7 @@ extern sp_timer_t timers[TIMER_NTIMERS];
+ 
+ #define init_timers splatt_init_timers
+ /**
+-* @brief Call timer_reset() on all of timers[].
++* @brief Call timer_reset_splatt() on all of timers[].
+ */
+ void init_timers(void);
+ 
+@@ -146,7 +146,7 @@ static inline double monotonic_seconds()
+ *
+ * @param timer The timer to reset.
+ */
+-static inline void timer_reset(sp_timer_t * const timer)
++static inline void timer_reset_splatt(sp_timer_t * const timer)
+ {
+   timer->running = false;
+   timer->seconds = 0;
+@@ -160,7 +160,7 @@ static inline void timer_reset(sp_timer_t * const timer)
+ *
+ * @param timer The timer to start.
+ */
+-static inline void timer_start(sp_timer_t * const timer)
++static inline void timer_start_splatt(sp_timer_t * const timer)
+ {
+   if(!timer->running) {
+     timer->running = true;
+@@ -174,7 +174,7 @@ static inline void timer_start(sp_timer_t * const timer)
+ *
+ * @param timer The timer to stop.
+ */
+-static inline void timer_stop(sp_timer_t * const timer)
++static inline void timer_stop_splatt(sp_timer_t * const timer)
+ {
+   timer->running = false;
+   timer->stop = monotonic_seconds();
+@@ -189,8 +189,8 @@ static inline void timer_stop(sp_timer_t * const timer)
+ */
+ static inline void timer_fstart(sp_timer_t * const timer)
+ {
+-  timer_reset(timer);
+-  timer_start(timer);
++  timer_reset_splatt(timer);
++  timer_start_splatt(timer);
+ }
+ 
+ #endif
+diff --git a/tests/thread_partition_test.c b/tests/thread_partition_test.c
+index ce8dc67..d91b9d8 100644
+--- a/tests/thread_partition_test.c
++++ b/tests/thread_partition_test.c
+@@ -245,7 +245,7 @@ CTEST2(partition, bigpart)
+   timer_fstart(&part);
+   idx_t bneck; 
+   idx_t * parts = partition_weighted(weights, N, P, &bneck);
+-  timer_stop(&part);
++  timer_stop_splatt(&part);
+ 
+   /* correctness */
+   bool success;
