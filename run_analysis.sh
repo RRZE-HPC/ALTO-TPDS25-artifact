@@ -9,13 +9,11 @@ fi
 if [[ "$ARCH" == "icx" ]]; then
     CORES=72
     TENSORS="lbnl nips uber chicago vast darpa enron lanl2 fb-m nell-2 flickr-4d delicious-4d nell-1 amazon"
-    TENSORS_SPLATT="nips uber chicago darpa enron lanl2 fb-m nell-2 flickr-4d delicious-4d nell-1 amazon"
     TENSORS_STEF="lbnl nips uber chicago vast darpa enron lanl2 fb-m nell-2 flickr-4d delicious-4d nell-1"
     TENSORS_CPAPR="lbnl nips uber chicago darpa enron lanl2"
 elif [[ "$ARCH" == "spr" ]]; then
     CORES=104
     TENSORS="lbnl nips uber chicago vast darpa enron lanl2 fb-m nell-2 flickr-4d delicious-4d nell-1 amazon patents reddit"
-    TENSORS_SPLATT="nips uber chicago darpa enron lanl2 fb-m nell-2 flickr-4d delicious-4d nell-1 amazon patents reddit"
     TENSORS_STEF="lbnl nips uber chicago vast darpa enron lanl2 fb-m nell-2 flickr-4d delicious-4d nell-1"
     TENSORS_CPAPR="lbnl nips uber chicago darpa enron lanl2 reddit"
     TENSORS_LIKWID="lbnl darpa enron reddit"
@@ -66,13 +64,19 @@ for tensor in `echo $TENSORS`; do
             cp $DATA_DIR/$tensor.head $DATA_DIR/$tensor.stns
             cat $DATA_DIR/$tensor.tns >> $DATA_DIR/$tensor.stns
             TENSOR_DEP_COO=`sbatch --export TENS="$tensor",TENSORDIR="$DATA_DIR",RUN_DIR="$ROOT_DIR/ParTI",RES_DIR="$RES_DIR" ./batch_scripts/parti.coo.${ARCH}.sh | grep "^Submitted" | cut -f 4 -d ' '`
-            TENSOR_DEP_HICOO10=`sbatch --export TENS="$tensor",TENSORDIR="$DATA_DIR",RUN_DIR="$ROOT_DIR/ParTI",RES_DIR="$RES_DIR",SBLK="10" ./batch_scripts/parti.hicoo.${ARCH}.sh | grep "^Submitted" | cut -f 4 -d ' '`
-            TENSOR_DEP_HICOO14=`sbatch --export TENS="$tensor",TENSORDIR="$DATA_DIR",RUN_DIR="$ROOT_DIR/ParTI",RES_DIR="$RES_DIR",SBLK="14" ./batch_scripts/parti.hicoo.${ARCH}.sh | grep "^Submitted" | cut -f 4 -d ' '`
-            sbatch -d afterany:${TENSOR_DEP_COO}:${TENSOR_DEP_HICOO10}:${TENSOR_DEP_HICOO14} --export TENS_PATH="${DATA_DIR}/${tensor}" ./batch_scripts/remove_stns.sh
+            if [[ "$tensor" != "lbnl" ]] && [[ "$tensor" != "vast" ]] && [[ "$tensor" != "lanl2" ]]; then
+                TENSOR_DEP_HICOO10=`sbatch --export TENS="$tensor",TENSORDIR="$DATA_DIR",RUN_DIR="$ROOT_DIR/ParTI",RES_DIR="$RES_DIR",SBLK="10" ./batch_scripts/parti.hicoo.${ARCH}.sh | grep "^Submitted" | cut -f 4 -d ' '`
+                TENSOR_DEP_HICOO14=`sbatch --export TENS="$tensor",TENSORDIR="$DATA_DIR",RUN_DIR="$ROOT_DIR/ParTI",RES_DIR="$RES_DIR",SBLK="14" ./batch_scripts/parti.hicoo.${ARCH}.sh | grep "^Submitted" | cut -f 4 -d ' '`
+                sbatch -d afterany:${TENSOR_DEP_COO}:${TENSOR_DEP_HICOO10}:${TENSOR_DEP_HICOO14} --export TENS_PATH="${DATA_DIR}/${tensor}" ./batch_scripts/remove_stns.sh
+            else
+                sbatch -d afterany:${TENSOR_DEP_COO} --export TENS_PATH="${DATA_DIR}/${tensor}" ./batch_scripts/remove_stns.sh
+            fi
         else
             TENSOR_DEP_COO=`sbatch --export TENS="$tensor",TENSORDIR="$DATA_DIR",RUN_DIR="$ROOT_DIR/ParTI",RES_DIR="$RES_DIR" ./batch_scripts/parti.coo.${ARCH}.sh | grep "^Submitted" | cut -f 4 -d ' '`
-            TENSOR_DEP_HICOO10=`sbatch --export TENS="$tensor",TENSORDIR="$DATA_DIR",RUN_DIR="$ROOT_DIR/ParTI",RES_DIR="$RES_DIR",SBLK="10" ./batch_scripts/parti.hicoo.${ARCH}.sh | grep "^Submitted" | cut -f 4 -d ' '`
-            TENSOR_DEP_HICOO14=`sbatch --export TENS="$tensor",TENSORDIR="$DATA_DIR",RUN_DIR="$ROOT_DIR/ParTI",RES_DIR="$RES_DIR",SBLK="14" ./batch_scripts/parti.hicoo.${ARCH}.sh | grep "^Submitted" | cut -f 4 -d ' '`
+            if [[ "$tensor" != "lbnl" ]] && [[ "$tensor" != "vast" ]] && [[ "$tensor" != "lanl2" ]]; then
+                TENSOR_DEP_HICOO10=`sbatch --export TENS="$tensor",TENSORDIR="$DATA_DIR",RUN_DIR="$ROOT_DIR/ParTI",RES_DIR="$RES_DIR",SBLK="10" ./batch_scripts/parti.hicoo.${ARCH}.sh | grep "^Submitted" | cut -f 4 -d ' '`
+                TENSOR_DEP_HICOO14=`sbatch --export TENS="$tensor",TENSORDIR="$DATA_DIR",RUN_DIR="$ROOT_DIR/ParTI",RES_DIR="$RES_DIR",SBLK="14" ./batch_scripts/parti.hicoo.${ARCH}.sh | grep "^Submitted" | cut -f 4 -d ' '`
+            fi
         fi
         DEPENDENCIES_COO=${DEPENDENCIES}:${TENSOR_DEP_COO}
         DEPENDENCIES_HICOO10=${DEPENDENCIES}:${TENSOR_DEP_HICOO10}
@@ -81,7 +85,6 @@ for tensor in `echo $TENSORS`; do
 done
 sbatch -d afterany${DEPENDENCIES_COO} --export LOGFILE_MATCH="coo.cpd.${ARCH}.${CORES}.*.output",RES_DIR="$RES_DIR",FILE="$RES_DIR/coo.cpd.${ARCH}.${CORES}.csv" ./batch_scripts/cleanup.sh
 sbatch -d afterany${DEPENDENCIES_HICOO10}${DEPENDENCIES_HICOO14} --export LOGFILE_MATCH="hicoo.cpd.${ARCH}.${CORES}.*.output",RES_DIR="$RES_DIR",FILE="$RES_DIR/hicoo.cpd.${ARCH}.${CORES}.csv" ./batch_scripts/cleanup.sh
-
 
 ## SPLATT - CSF
 DEPENDENCIES=""

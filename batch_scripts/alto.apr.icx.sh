@@ -55,9 +55,8 @@ SEEDS="47 97 149 193 239"
 OUTER_ITS=100
 INNER_ITS=10
 
-echo -n "#tensor,threads,type,t_pre[s],t_apr[s],t_pi[s],t_phi[s],t_post[s],t_m1[s],t_m2[s],t_m3[s],t_m4[s],t_m5[s]," >> ${OUTF}
-echo -n "nOuterIters,nInnerIters,nIters_m1,nIters_m2,nIters_m3,nIters_m4,nIters_m5,logLikelihood," >> ${OUTF}
-echo "fit,errorNorm,maxOuterIters,maxInnerIters,KRPcomp,tPerIter[s]" >> ${OUTF}
+echo -n "#tensor,threads,type,nOuter-its,nInner-its,its-mode1,its-mode2,its-mode3,its-mode4,its-mode5,LL,LSF,KKT,max-o-its,max-i-its,mem-mgmt," >> ${OUTF}
+echo -n "t_total,t_pre,t_cpapr,t_phi,t_post,t_mode1,t_mode2,t_mode3,t_mode4,t_mode5,time-per-it" >> ${OUTF}
 
 for tens in `echo $TENS`; do
     for bin in `echo $BINS`; do
@@ -72,12 +71,13 @@ for tens in `echo $TENS`; do
         for rep in `seq 1 $REPETITIONS`; do
             for SEED in `echo $SEEDS`; do
                 echo "$tens $cmd $INNER_ITS $rep" | tee -a ${LOGF}
-                echo "srun likwid-pin -q -m -C ${AFFINITY_STR} ${RUN_DIR}/$cmd --model APR ${zerobased} --rank 16 -m $OUTER_ITS -n $INNER_ITS -x $SEED -i ${TENSORDIR}/${tens}.tns -p | tee ${TMPF}"
                 srun likwid-pin -q -m -C ${AFFINITY_STR} ${RUN_DIR}/$cmd --model APR ${zerobased} --rank 16 -m $OUTER_ITS -n $INNER_ITS -x $SEED -i ${TENSORDIR}/${tens}.tns -p | tee ${TMPF}
                 tsv_line=`tail -n 1 ${TMPF}`
+                tsv_line2=`tail -n 3 ${TMPF} | head -n 1`
                 csv_line=`echo $tsv_line | sed -e "s/\s\+/,/g"`
+                csv_line2=`echo $tsv_line2 | sed -e "s/\s\+/,/g"`
                 cat ${TMPF} >> ${LOGF}
-                echo "$tens,$CORES,$cmd,$csv_line" >> ${OUTF}
+                echo "$tens,$CORES,$cmd,$csv_line2,$csv_line" >> ${OUTF}
             done
         done
     done

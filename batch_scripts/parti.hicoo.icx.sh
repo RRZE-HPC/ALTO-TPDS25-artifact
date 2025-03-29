@@ -53,6 +53,7 @@ if [ -z "$TENS" ]; then
   TENS="lbnl nips uber chicago vast darpa enron nell-2 fb-m flickr-4d delicious-4d nell-1 amazon"
 fi
 REPETITIONS=5
+BLK=7
 
 echo "#tensor,threads,mode,storage[MB],conversion[s],iters,bsize,sbsize,titer[s]" >> ${OUTF}
 for tens in `echo $TENS`; do

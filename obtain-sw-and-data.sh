@@ -44,9 +44,12 @@ cp $ROOT_DIR/artifact/patches/stef_patch.diff ./
 git apply stef_patch.diff
 
 ## Download SparTen
+cd $ROOT_DIR
 mkdir sparten
 cd sparten
 git clone https://github.com/sandialabs/sparten.git
+cd sparten
+git checkout -b tmp fc2b661
 cp $ROOT_DIR/artifact/patches/sparten_patch.diff ./
 git apply sparten_patch.diff
 git submodule update --init --recursive
@@ -101,12 +104,19 @@ wget https://s3.us-east-2.amazonaws.com/frostt/frostt_data/reddit-2015/reddit-20
 gzip -d reddit-2015.tns.gz
 mv reddit-2015.tns reddit.tns
 
-## HaTen2 (see https://datalab.snu.ac.kr/haten2/)
-# DARPA
-# FB-M
-
-# LANL-2 ?????
-
+## HaTen2 (see https://datalab.snu.ac.kr/haten2/) not available -> download from FROSTT
+## DARPA
+#wget https://s3.us-east-2.amazonaws.com/frostt/frostt_data/1998DARPA/1998DARPA.tns.gz
+#gzip -d 1998DARPA.tns.gz
+#mv 1998DARPA.tns darpa.tns
+## FB-M
+#wget https://s3.us-east-2.amazonaws.com/frostt/frostt_data/freebase_music/freebase_music.tns.gz
+#gzip -d freebase_music.tns.gz
+#mv freebase_music.tns fb-m.tns
+## LANL-2
+#wget https://s3.us-east-2.amazonaws.com/frostt/frostt_data/LANL2_netflow/LANL2_netflow.tns.gz
+#gzip -d LANL2_netflow.tns.gz
+#mv LANL2_netflow.tns lanl2.tns
 
 ## Remove archives
 rm *gz
