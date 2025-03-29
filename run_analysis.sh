@@ -26,14 +26,6 @@ CUR_DIR=`pwd`
 ROOT_DIR=`pwd`/..
 DATA_DIR=$ROOT_DIR/data
 
-TENSORS="nips uber lbnl"
-TENSORS_SPLATT="nips uber"
-TENSORS_STEF="nips uber lbnl"
-TENSORS_CPAPR="nips uber lbnl"
-if [[ "$ARCH" == "spr" ]]; then
-    TENSORS_LIKWID="lbnl"
-fi
-
 # ----------- Gather measurements -----------
 # ------------------------------
 # ----------- CP-ALS -----------
@@ -88,7 +80,7 @@ sbatch -d afterany${DEPENDENCIES_HICOO10}${DEPENDENCIES_HICOO14} --export LOGFIL
 
 ## SPLATT - CSF
 DEPENDENCIES=""
-for tensor in `echo $TENSORS_SPLATT`; do
+for tensor in `echo $TENSORS`; do
     if [ ! -f $DATA_DIR/$tensor.tns ]; then
         echo "Dataset $tensor not in data directory. Skip..."
     else
